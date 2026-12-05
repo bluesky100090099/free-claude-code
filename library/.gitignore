@@ -43,3 +43,6 @@ next-env.d.ts
 
 # private uploaded files (local storage driver)
 /storage/
+/.test-storage/
+/test-results/
+/playwright-report/

@@ -1,0 +1,122 @@
+/* Reader chrome. Colours come from the active reader theme via CSS variables. */
+.reader-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+  min-width: 2.75rem;
+  min-height: 2.75rem;
+  padding: 0 0.6rem;
+  border-radius: 999px;
+  font-size: 0.875rem;
+  font-weight: 550;
+}
+.reader-btn:hover:not(:disabled),
+.reader-btn[aria-expanded="true"] {
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
+.reader-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.reader-row {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  min-height: 2.75rem;
+  padding: 0.5rem 0.75rem;
+  border-radius: 10px;
+  text-align: left;
+}
+button.reader-row:hover,
+.reader-row[aria-current="true"] {
+  background: color-mix(in srgb, currentColor 10%, transparent);
+}
+.reader-row[aria-current="true"] {
+  font-weight: 650;
+}
+.reader-tag {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 0.25rem;
+  font-size: 0.75rem;
+  color: var(--reader-muted);
+}
+.reader-tag svg {
+  width: 0.9rem;
+  height: 0.9rem;
+}
+.reader-choice {
+  display: flex;
+  min-height: 2.75rem;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--reader-line);
+  border-radius: 10px;
+  cursor: pointer;
+  font-weight: 550;
+}
+.reader-choice[data-checked="true"] {
+  outline: 3px solid var(--brass);
+  outline-offset: 1px;
+}
+.reader-choice:has(:focus-visible) {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
+/* Readium mounts its iframes inside this container. */
+/* Readium sets the container's width (line length); the host sizes the frames. */
+.ll-epub-container {
+  position: relative;
+  contain: content;
+  margin-inline: auto;
+  max-width: 100%;
+}
+.ll-epub-container .readium-navigator-iframe {
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+}
+
+/* PDF.js text layer (selectable, invisible text above the canvas). */
+.textLayer {
+  position: absolute;
+  inset: 0;
+  overflow: clip;
+  opacity: 1;
+  line-height: 1;
+  text-align: initial;
+  transform-origin: 0 0;
+  forced-color-adjust: none;
+  --scale-round-x: 1px;
+  --scale-round-y: 1px;
+  --min-font-size: 1;
+  --text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size));
+  --min-font-size-inv: calc(1 / var(--min-font-size));
+}
+.textLayer :is(span, br) {
+  color: transparent;
+  position: absolute;
+  white-space: pre;
+  cursor: text;
+  transform-origin: 0% 0%;
+}
+.textLayer > :not(.markedContent),
+.textLayer .markedContent span:not(.markedContent) {
+  --font-height: 0;
+  font-size: calc(var(--text-scale-factor) * var(--font-height));
+  --scale-x: 1;
+  --rotate: 0deg;
+  transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv));
+}
+.textLayer .markedContent {
+  display: contents;
+}
+.textLayer ::selection {
+  background: rgb(0 100 255 / 0.25);
+}

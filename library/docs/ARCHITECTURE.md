@@ -16,15 +16,15 @@ own `package.json`, lockfile, tests and docs. Nothing outside `library/` was cha
 | --- | --- | --- |
 | Framework | **Next.js 16 (App Router) + React 19 + TypeScript** | One codebase for SSR pages, server-only route handlers (content delivery, webhooks) and the client-side 3D scene. Cache Components is **off**: nearly every page depends on the session or entitlements, and the classic dynamic model is easier to reason about for authorization. |
 | Database | **PostgreSQL** via **Drizzle ORM** + `pg` | Relational data (orders, entitlements, subscriptions). Drizzle is typed and has no binary engine or codegen step. SQL migrations are committed. |
-| Auth | Own small module: **Argon2id** password hashes (`@node-rs/argon2`), **opaque random session tokens** stored *hashed* in Postgres, `HttpOnly; Secure; SameSite=Lax` cookie | Few moving parts and easy to audit, with server-side revocation. Reset tokens are single-use, hashed and short-lived. Login and reset are rate limited. Could later be replaced by Better Auth/Auth.js behind the same `getCurrentUser()` data-access layer. |
+| Auth | **Recommended for Stage 5: Better Auth** (maintained, Drizzle adapter, database sessions) with our Argon2id hashing. Until then every request is anonymous through one seam, `server/auth/viewer.ts` | See §9. Nothing outside `getCurrentUserId()` reads cookies or sessions, so the auth library can change without touching content delivery. |
 | Validation | **zod** | Every route handler, server action and upload is validated. |
 | 3D | **three + @react-three/fiber + drei** | A real, navigable scene. Geometry is procedural (instanced shelves and books, no heavy GLTF) so the first load stays small. Lazy-loaded, client-only. |
 | Audio | **Web Audio API, procedurally synthesised** soundscapes (rain, wind, thunder, birds, water, leaves, crickets) | No licensing risk and no download weight. Admins can upload licensed recordings per season and layer to replace any synthesised layer. |
-| EPUB | **Server-side parsing** with `jszip` + `fast-xml-parser`, chapter XHTML **sanitised** with `sanitize-html`, rendered by our own reader UI | The full `.epub` never reaches the browser. The server sends one sanitised chapter at a time, after an entitlement check, and truncates it at the preview boundary. epub.js (last release 2020) needs the whole package client-side, which defeats server-side protection. |
-| PDF | **pdf-lib** on the server (builds preview-only PDFs from page ranges), **pdf.js** (`pdfjs-dist`) in the browser | Visitors receive a *different file* that only contains preview pages. Entitled readers stream the full PDF through an authenticated route, never a public URL. |
+| EPUB | **Server-side parsing** (`jszip`, `fast-xml-parser`, `htmlparser2`) + **Readium ts-toolkit** (`@readium/navigator`, `@readium/shared`) in the browser | The full `.epub` never reaches the browser. The server publishes a per-viewer Readium Web Publication Manifest that lists only readable chapters; each chapter, image and stylesheet is fetched and authorised individually. Readium is actively maintained (2.x releases through 2026), does pagination/scrolling, ReadiumCSS typography and keyboard handling, and works from a manifest + HTTP fetcher, which is exactly this model. epub.js was rejected: last release 2020 and it expects the whole package client-side. |
+| PDF | **pdf-lib** on the server (builds preview-only PDFs from page ranges), **PDF.js 6** (`pdfjs-dist`) in the browser | Visitors receive a *different file* that only contains preview pages. Entitled readers stream the full PDF through an authenticated route, never a public URL. |
 | Storage | `StorageDriver` interface: **local private disk** (dev) and **S3-compatible** (Cloudflare R2, AWS S3, Backblaze B2) for production | Ebook files are never under `public/`. Covers are served through an image route. |
 | Payments | `PaymentProvider` interface: **Sandbox** (dev only, clearly labelled, refuses to run in production), **Stripe** adapter planned for Stage 8 *after the owner confirms availability*. Paddle and Lemon Squeezy are alternatives. | Webhook-driven fulfilment with idempotency. Books unlock only from a verified provider event. |
-| Tests | **vitest** (domain logic, content pipeline, route authorization), Playwright for smoke/E2E (Stage 9) | |
+| Tests | **vitest** (domain logic, content pipeline, route authorisation against a real test database), **Playwright** browser tests for the detail page and readers | |
 
 ## 2. Module boundaries
 
@@ -55,20 +55,69 @@ src/
 The seasonal system (`domain/seasons`, `features/seasons`, `features/library3d`, `features/audio`)
 does not import from the store, reader or server. The store and reader work fully without it.
 
-## 3. Content protection model
+## 3. Content protection model and reader design
 
-1. Upload: admins only. Magic-byte and structure checks: an EPUB must have a valid
-   `META-INF/container.xml`, OPF and spine; a PDF must parse with pdf-lib. Size limit,
-   SHA-256 recorded, stored under a random key in **private** storage.
-2. Ingestion builds a **manifest**: spine order, TOC, per-chapter text length, page count.
-   Manifests drive preview boundaries without opening the file on every request.
-3. Delivery: `GET /api/read/:bookId/epub/chapters/:index` and `.../pdf`.
-   Each request resolves the user (or anonymous), computes access with `domain/entitlements`,
-   and either serves the full chapter, a **server-truncated** preview chapter, or 403.
-   Images inside chapters go through the same check. Responses are `Cache-Control: private, no-store`.
-4. Downloads: separate route with a download-permission check, logged in `downloads`.
-5. Honesty: this keeps paid content off public URLs and away from unentitled users. It is
-   **not DRM**. Anyone who can read a chapter can copy it. The UI and docs never claim otherwise.
+### Ingestion (`server/content/epub.ts`, `pdf.ts`)
+
+- EPUB: `mimetype` and `META-INF/container.xml` must be valid; the OPF manifest and spine are
+  parsed (XML entities off, DOCTYPE stripped). Limits: 5,000 entries, 64 MB per entry, 400 MB
+  total (checked against declared sizes before decompressing). Every href is resolved with
+  traversal and scheme checks.
+- A stored **manifest** records each spine document's *blocks* (top-level children of the
+  content root, after descending through single wrapper `div`/`section` elements) and their text
+  lengths, the TOC (EPUB 3 nav or NCX), and for every image/stylesheet the first block that uses it.
+- PDF: must start with `%PDF-` and parse with pdf-lib; encrypted files are refused. The outline
+  is read into a page-based TOC.
+
+### Delivery (`app/api/read/[bookId]/…`, `server/content/delivery.ts`)
+
+Every request resolves the viewer **on the server** (`getCurrentUserId()`), is rate limited
+(Postgres fixed window, 300 req/min per client), loads the book and computes access with
+`domain/entitlements`. Drafts, unknown ids and malformed ids all answer **404**.
+
+| Route | Serves |
+| --- | --- |
+| `epub/manifest.json` | Readium manifest for *this viewer*: readable chapters only, then a synthetic `preview-end.xhtml` for previews. Locked chapters are absent. |
+| `epub/positions.json` | Position list for the same reading order. |
+| `epub/res/<zip path>` | One resource. Full chapters; the boundary chapter **truncated on the server** at the exact block, with a visible "The free preview ends here." marker; images/styles only when their first use is readable; fonts with chapter 0; anything not declared in the OPF, the OPF itself, nav and NCX → 404; locked → 403. Chapters are sanitised (scripts, handlers, forms, iframes, remote resources and `javascript:` URLs removed; CSS `@import`/remote `url()` removed). Links into locked chapters are disabled. |
+| `epub/search?q=` | Search over readable text only. |
+| `pdf` | Full access: the original file. Otherwise a **separate preview PDF** (pages 1..N copied into a new document by pdf-lib, annotations removed) generated once per (checksum, N) and kept in private storage. |
+| `info` | TOC with locked flags, preview share, page counts, for the reader UI. |
+| `/api/me/progress`, `/api/me/bookmarks` | Account sync (401 until Stage 5). Same-origin check on writes. |
+
+All of these respond `Cache-Control: private, no-store`, `Vary: Cookie`, `nosniff`,
+`Cross-Origin-Resource-Policy: same-origin` and a `sandbox` CSP so a chapter opened directly
+renders inert. Unauthenticated visitors keep progress and bookmarks in `localStorage`.
+
+### Reader (`features/reader/`)
+
+`/read/[slug]?format=epub|pdf` renders `ReaderShell` (toolbar, contents, search, bookmarks,
+display settings, progress bar, preview-boundary panel) around `EpubView` (Readium
+`EpubNavigator`) or `PdfView` (PDF.js canvas + text layer, one page at a time, "fit page" zoom).
+Themes: paper, sepia, night. EPUB typography: size, typeface, line spacing, paginated or scrolled.
+Keyboard: ←/→ and PageUp/PageDown turn pages (inside and outside the book frame), Esc closes
+panels and returns focus. Opening the reader pauses automatic season changes and lowers ambience.
+
+### Limitations (stated plainly)
+
+- **This is not DRM.** Anyone who may read a chapter receives it as HTML and can copy, save or
+  script it. Chapter-by-chapter delivery only keeps *unauthorised* content off the wire and off
+  public URLs.
+- Readium renders chapters in **same-origin blob iframes with scripts allowed** (Chrome warns
+  about `allow-scripts` + `allow-same-origin`). Server-side sanitising is therefore the real
+  defence against hostile EPUB content; only upload books you trust, and keep the sanitiser tested.
+- Preview granularity is the **block** (usually a paragraph). A percentage boundary rounds to
+  the end of a block, so the visible share can differ from the setting by up to one paragraph.
+  Very large single blocks (a whole chapter in one `div` without wrappers we recognise) make
+  coarse boundaries.
+- A preview chapter's images are gated by first use. An image first used in a free chapter is
+  readable even if it appears again later in the book.
+- Fixed-layout EPUBs, media overlays and right-to-left page progression are not tested.
+- Positions are estimates (about one per 1,024 characters), so percentages are approximate.
+- PDF search runs in the browser over the delivered (already preview-only) file.
+- The in-memory EPUB cache is per server instance; on serverless hosts each cold start re-reads the file.
+- The rate limiter keys anonymous clients by `x-forwarded-for`. That's trustworthy on Vercel;
+  behind other proxies, make sure the header is overwritten by the proxy.
 
 ## 4. Entitlement rules
 
@@ -92,18 +141,25 @@ does not import from the store, reader or server. The store and reader work full
 Lemon Squeezy) removes most VAT and sales-tax work. If you already have tax registration and
 want the lowest fees, use Stripe. The code keeps the provider behind an interface, so either works.
 
-## 6. Missing information that blocks a secure production launch
+## 6. Owner decisions so far, and what is still open
 
-1. **Business country and legal entity.** This determines payment provider availability, tax and payouts.
-2. **Payment provider account** (test keys for Stage 8, live keys at launch).
-3. **Transactional email** for password reset and receipts: Resend, Postmark, AWS SES or SMTP.
-   Until it's configured, reset links are written to the server log in development only.
-4. **Object storage** for production: Cloudflare R2, S3 or B2 bucket and keys.
-5. **Hosting and domain.** Any Node host with a persistent Postgres works (Vercel + Neon, Fly.io, Render, a VPS).
-6. **Brand name, logo and colours**, and the **real book files and covers**. Seed data uses
-   generated covers and original public-domain-style sample text written for this project.
-7. **Policies:** refund policy, terms of sale, privacy policy (GDPR if you have EU customers).
-8. Licensed audio recordings, if you want them instead of the synthesised soundscapes.
+Decided (provisional):
+
+- **Business status:** an individual in Morocco, no registered company yet. Payments stay
+  **pending and provider-agnostic**: no live payments and no provider-specific checkout until
+  legal status, age requirements and provider eligibility are confirmed. The UI says checkout
+  isn't open yet; there are no fake buy buttons.
+- **Email:** Resend (`RESEND_API_KEY` in the environment only).
+- **Hosting:** Vercel for the app, Supabase for PostgreSQL and **private** book-file storage.
+  Nothing is deployed or created without the owner's approval. Vercel's filesystem is not
+  persistent, so production needs a Supabase Storage driver (planned for Stage 9).
+
+Still open:
+
+1. Payment provider eligibility for an individual in Morocco (blocks Stages 7–8 going live).
+2. Policies: refund policy, terms of sale, privacy policy.
+3. Brand, logo, real book files and covers (sample files are generated by `npm run db:seed-files`).
+4. Licensed audio recordings, if wanted.
 
 ## 7. Services that need accounts or paid plans
 
@@ -124,3 +180,22 @@ want the lowest fees, use Stripe. The code keeps the provider behind an interfac
 7. Purchases and subscription entitlements (domain + server), sandbox checkout.
 8. Real payment provider after the owner confirms which one is available.
 9. E2E tests, performance budget, security headers, deployment guide.
+
+## 9. Authentication: recommendation for Stage 5
+
+The Stage 1 plan was a hand-written session module. On review, **Better Auth** (actively
+maintained, first-class Drizzle adapter, database sessions, rate limiting, email verification
+and password-reset flows, CSRF protection) is the better choice: less security-critical code to
+own, with the same database-session model.
+
+Migration implications (nothing has been changed yet):
+
+- No users or sessions exist outside development, so there is no data to migrate.
+- Better Auth brings its own `session`, `account` and `verification` tables; our unused
+  `sessions` and `password_reset_tokens` tables would be dropped in a migration, and `users`
+  mapped to its user model (uuid ids, `role` as an additional field, `hemisphere` kept).
+- Passwords: keep Argon2id by plugging our `hashPassword`/`verifyPassword` into its custom
+  hash hooks; the seeded admin keeps working.
+- Code impact is limited to `server/auth/viewer.ts` (`getCurrentUserId()`), the auth route
+  handler and the sign-in pages. Content delivery, entitlements and tests do not change.
+- Risk: a third-party dependency in the auth path; pin the version and follow its security advisories.

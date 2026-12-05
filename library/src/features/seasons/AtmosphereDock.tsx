@@ -1,5 +1,6 @@
 "use client";
 
+import { usePathname } from "next/navigation";
 import { useEffect, useId, useRef } from "react";
 import { SEASON_CONFIGS } from "@/domain/seasons/config";
 import { SEASONS } from "@/domain/seasons/schedule";
@@ -14,6 +15,10 @@ export function AtmosphereDock() {
   const dialog = useRef<HTMLDialogElement>(null);
   const { season, transition, skipTransition } = useSeason();
   const audio = useAmbience();
+  const pathname = usePathname();
+
+  // The reader has its own sound control and needs the whole screen.
+  if (pathname?.startsWith("/read/")) return null;
 
   const soundLabel = !audio.prefs.enabled ? "Turn on ambient sound" : audio.prefs.muted ? "Unmute sound" : "Mute all sound";
 

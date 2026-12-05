@@ -14,12 +14,22 @@ createdb library_dev                # or point DATABASE_URL at any Postgres
 npm install
 npm run db:migrate                  # apply SQL migrations in drizzle/
 npm run db:seed                     # sample catalogue + admin (ADMIN_EMAIL / SEED_ADMIN_PASSWORD)
+npm run db:seed-files               # dev only: generated sample EPUB/PDF for two seeded books
 npm run dev                         # http://localhost:3000
 ```
 
-Checks: `npm run check` (route types + TypeScript, ESLint, unit tests).
+Checks: `npm run check` (route types + TypeScript, ESLint, unit and integration tests).
+Integration tests need `TEST_DATABASE_URL` (a separate database; migrations are applied
+automatically) and are skipped without it.
 
-## What works today (Stages 1–3)
+Browser tests (Playwright, against a production build and the seeded dev database):
+
+```bash
+npm run build
+npm run test:e2e
+```
+
+## What works today (Stages 1–4)
 
 - **Homepage**: interactive 3D reading room (React Three Fiber) with featured books you can click,
   plus featured books, new releases, collections, popular books and search.
@@ -41,9 +51,20 @@ Checks: `npm run check` (route types + TypeScript, ESLint, unit tests).
   visitor turns 3D off. Skip link, focus rings, labelled controls, tested AA colour contrast, and
   photosensitivity limits on lightning (dim, exterior-only, at least 8 s apart; unit-tested).
 
+- **Book detail pages** (`/books/[slug]`): cover, metadata, synopsis, author, exactly how much of
+  the book the free preview covers, buying and membership options (checkout is marked as not
+  open yet: payments are pending), progress saved in this browser, related books, JSON-LD.
+- **Reader** (`/read/[slug]?format=epub|pdf`): EPUB with Readium (paginated or scrolling,
+  typeface, size, line spacing, paper/sepia/night themes, contents with locked chapters, search,
+  bookmarks, remembered position, keyboard) and PDF with PDF.js (page navigation, outline, zoom,
+  search, themes). A clear end-of-preview page and panel.
+- **Protected delivery**: the server authorises every chapter, image and page request; the full
+  EPUB is never sent to the browser and visitors receive a separate preview-only PDF. This is
+  access control, not DRM: see "Limitations" in the architecture doc.
+
 ## Not built yet
 
-Book details and reader (Stage 4), accounts (5), admin (6), purchases and memberships (7),
+Accounts (5), admin (6), purchases and memberships (7),
 real payment provider (8), deployment hardening and S3 storage (9). The access-control and
 preview rules these depend on are already implemented and tested in `src/domain/`.
 

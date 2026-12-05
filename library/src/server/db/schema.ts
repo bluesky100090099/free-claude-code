@@ -211,20 +211,53 @@ export const bookGenres = pgTable(
 
 export type ChapterManifest = {
   index: number;
-  /** Path of the XHTML document inside the EPUB. */
-  href: string;
+  /** Normalised path of the XHTML document inside the EPUB (zip path). */
+  path: string;
   title: string;
+  /** Excluded from the reading order when the EPUB marks it linear="no". */
+  linear: boolean;
   /** Plain-text length, used for percentage previews. */
   textLength: number;
   /** Plain-text length of each top-level block, for block-precise preview boundaries. */
   blockLengths: number[];
 };
 
-export type TocEntry = { title: string; chapterIndex: number; depth: number };
+export type TocEntry = {
+  title: string;
+  chapterIndex: number;
+  depth: number;
+  /** Fragment id inside the chapter, without "#". */
+  fragment: string | null;
+};
 
-export type FileManifest =
-  | { format: "epub"; chapters: ChapterManifest[]; toc: TocEntry[]; totalTextLength: number }
-  | { format: "pdf"; pageCount: number; toc: { title: string; page: number; depth: number }[] };
+/** A non-chapter resource and where it is first used, so it is served only once that point is readable. */
+export type EpubResource = {
+  path: string;
+  mediaType: string;
+  kind: "image" | "style" | "font" | "other";
+  firstUse: { chapterIndex: number; blockIndex: number } | null;
+};
+
+export type EpubManifest = {
+  format: "epub";
+  /** Bumped when the ingestion format changes, so stale manifests can be rebuilt. */
+  version: number;
+  title: string;
+  language: string;
+  chapters: ChapterManifest[];
+  toc: TocEntry[];
+  resources: EpubResource[];
+  totalTextLength: number;
+};
+
+export type PdfManifest = {
+  format: "pdf";
+  version: number;
+  pageCount: number;
+  toc: { title: string; page: number; depth: number }[];
+};
+
+export type FileManifest = EpubManifest | PdfManifest;
 
 export const bookFiles = pgTable(
   "book_files",

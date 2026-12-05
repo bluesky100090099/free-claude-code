@@ -9,6 +9,7 @@ import {
   collections,
   contributors,
   genres,
+  publishers,
 } from "@/server/db/schema";
 
 export type BookCard = {
@@ -188,4 +189,79 @@ export async function listFeaturedCollections(limitBooks = 6) {
 export async function getCollection(slug: string) {
   const [c] = await db.select().from(collections).where(eq(collections.slug, slug));
   return c ?? null;
+}
+
+export async function bookAuthors(bookId: string): Promise<string[]> {
+  const rows = await db
+    .select({ name: contributors.name })
+    .from(bookContributors)
+    .innerJoin(contributors, eq(contributors.id, bookContributors.contributorId))
+    .where(and(eq(bookContributors.bookId, bookId), eq(bookContributors.role, "author")))
+    .orderBy(asc(bookContributors.position));
+  return rows.map((r) => r.name);
+}
+
+export type BookDetail = BookCard & {
+  synopsis: string | null;
+  language: string;
+  pageCount: number | null;
+  allowOnlineReading: boolean;
+  contributors: { name: string; role: string; bio: string | null }[];
+  publisher: string | null;
+};
+
+/** A published book by slug, with contributors. Drafts and archived books are not public. */
+export async function getBookBySlug(slug: string): Promise<{ row: typeof books.$inferSelect; detail: BookDetail } | null> {
+  if (!/^[a-z0-9-]{1,120}$/.test(slug)) return null;
+  const [row] = await db.select().from(books).where(and(eq(books.slug, slug), published));
+  if (!row) return null;
+  const [[card], people, [pub]] = await Promise.all([
+    hydrate([row]),
+    db
+      .select({ name: contributors.name, role: bookContributors.role, bio: contributors.bio })
+      .from(bookContributors)
+      .innerJoin(contributors, eq(contributors.id, bookContributors.contributorId))
+      .where(eq(bookContributors.bookId, row.id))
+      .orderBy(asc(bookContributors.position)),
+    row.publisherId ? db.select({ name: publishers.name }).from(publishers).where(eq(publishers.id, row.publisherId)) : Promise.resolve([]),
+  ]);
+  return {
+    row,
+    detail: {
+      ...card,
+      synopsis: row.synopsis,
+      language: row.language,
+      pageCount: row.pageCount,
+      allowOnlineReading: row.allowOnlineReading,
+      contributors: people,
+      publisher: pub?.name ?? null,
+    },
+  };
+}
+
+/** Other published books sharing a genre, most popular first; falls back to popular titles. */
+export async function relatedBooks(bookId: string, limit = 4): Promise<BookCard[]> {
+  const genreIds = db.select({ id: bookGenres.genreId }).from(bookGenres).where(eq(bookGenres.bookId, bookId));
+  const rows = await db
+    .select()
+    .from(books)
+    .where(
+      and(
+        published,
+        sql`${books.id} <> ${bookId}`,
+        exists(db.select().from(bookGenres).where(and(eq(bookGenres.bookId, books.id), inArray(bookGenres.genreId, genreIds)))),
+      ),
+    )
+    .orderBy(desc(books.popularity))
+    .limit(limit);
+  if (rows.length < limit) {
+    const more = await db
+      .select()
+      .from(books)
+      .where(and(published, sql`${books.id} <> ${bookId}`, rows.length ? sql`${books.id} not in ${rows.map((r) => r.id)}` : sql`true`))
+      .orderBy(desc(books.popularity))
+      .limit(limit - rows.length);
+    rows.push(...more);
+  }
+  return hydrate(rows);
 }
