@@ -3,12 +3,14 @@ import { notFound } from "next/navigation";
 import { eq } from "drizzle-orm";
 import { ReaderShell } from "@/features/reader/ReaderShell";
 import { authorLine, formatPrice } from "@/lib/format";
-import { getCurrentUserId } from "@/server/auth/viewer";
+import type { AccountReading } from "@/features/reader/account-sync";
+import { getCurrentUser } from "@/server/auth/viewer";
 import { getBookBySlug } from "@/server/catalog/books";
 import { loadReadingContext } from "@/server/content/access";
 import { readerInfo } from "@/server/content/reader-info";
 import { db } from "@/server/db/client";
 import { subscriptionPlans } from "@/server/db/schema";
+import { getProgress, listBookmarks } from "@/server/reading/personal";
 
 export async function generateMetadata(props: PageProps<"/read/[slug]">): Promise<Metadata> {
   const { slug } = await props.params;
@@ -20,7 +22,8 @@ export default async function ReadPage(props: PageProps<"/read/[slug]">) {
   const [{ slug }, search] = await Promise.all([props.params, props.searchParams]);
   const found = await getBookBySlug(slug);
   if (!found) notFound();
-  const rc = await loadReadingContext(found.row.id, await getCurrentUserId());
+  const viewer = await getCurrentUser();
+  const rc = await loadReadingContext(found.row.id, viewer?.id ?? null);
   if (!rc) notFound();
   const info = readerInfo(rc);
 
@@ -30,11 +33,18 @@ export default async function ReadPage(props: PageProps<"/read/[slug]">) {
 
   const [plan] = await db.select({ name: subscriptionPlans.name, priceCents: subscriptionPlans.priceCents, currency: subscriptionPlans.currency, interval: subscriptionPlans.interval }).from(subscriptionPlans).where(eq(subscriptionPlans.active, true)).limit(1);
   const d = found.detail;
+  // Signed-in readers get their saved position and bookmarks (for this format) from the account.
+  let account: AccountReading | null = null;
+  if (viewer) {
+    const [progress, marks] = await Promise.all([getProgress(viewer.id, d.id), listBookmarks(viewer.id, d.id)]);
+    account = { progress, bookmarks: marks.filter((b) => b.locator.format === format) };
+  }
   return (
     <ReaderShell
       key={`${d.id}-${format}`}
       format={format}
       info={info}
+      account={account}
       book={{
         id: d.id,
         slug: d.slug,

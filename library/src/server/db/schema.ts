@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import {
+  bigint,
   boolean,
   check,
   date,
@@ -58,45 +59,92 @@ const timestamps = {
 
 /* ------------------------------------------------------------------ identity */
 
+/*
+ * Identity tables follow Better Auth's model (user, session, account, verification), mapped
+ * onto our own table names. Passwords live in `auth_accounts.password` (credential provider),
+ * hashed with Argon2id. See src/server/auth/auth.ts.
+ */
 export const users = pgTable(
   "users",
   {
     id: uuid("id").primaryKey().defaultRandom(),
     email: text("email").notNull(),
     name: text("name").notNull(),
-    passwordHash: text("password_hash").notNull(),
+    emailVerified: boolean("email_verified").notNull().default(false),
+    image: text("image"),
+    /** Never settable through sign-up or profile updates (Better Auth `input: false`). */
     role: userRole("role").notNull().default("reader"),
-    emailVerifiedAt: timestamp("email_verified_at", { withTimezone: true }),
     /** Hemisphere used for automatic seasons (null = infer / default northern). */
     hemisphere: text("hemisphere"),
     ...timestamps,
   },
-  (t) => [uniqueIndex("users_email_lower_idx").on(sql`lower(${t.email})`)],
+  (t) => [
+    uniqueIndex("users_email_lower_idx").on(sql`lower(${t.email})`),
+    check("users_hemisphere_check", sql`${t.hemisphere} is null or ${t.hemisphere} in ('northern', 'southern')`),
+  ],
 );
 
-export const sessions = pgTable(
-  "sessions",
+/** Database sessions. Better Auth stores an opaque token; the cookie carries it, signed. */
+export const authSessions = pgTable(
+  "auth_sessions",
   {
-    /** SHA-256 of the opaque token stored in the cookie. The raw token is never stored. */
-    tokenHash: text("token_hash").primaryKey(),
+    id: uuid("id").primaryKey().defaultRandom(),
+    token: text("token").notNull().unique(),
     userId: uuid("user_id")
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    ipAddress: text("ip_address"),
     userAgent: text("user_agent"),
-    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    ...timestamps,
   },
-  (t) => [index("sessions_user_idx").on(t.userId)],
+  (t) => [index("auth_sessions_user_idx").on(t.userId)],
 );
 
-export const passwordResetTokens = pgTable("password_reset_tokens", {
-  tokenHash: text("token_hash").primaryKey(),
-  userId: uuid("user_id")
-    .notNull()
-    .references(() => users.id, { onDelete: "cascade" }),
-  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
-  usedAt: timestamp("used_at", { withTimezone: true }),
-  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+/** Sign-in methods. For email + password, providerId = "credential" and `password` is the hash. */
+export const authAccounts = pgTable(
+  "auth_accounts",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    accountId: text("account_id").notNull(),
+    providerId: text("provider_id").notNull(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    accessToken: text("access_token"),
+    refreshToken: text("refresh_token"),
+    idToken: text("id_token"),
+    accessTokenExpiresAt: timestamp("access_token_expires_at", { withTimezone: true }),
+    refreshTokenExpiresAt: timestamp("refresh_token_expires_at", { withTimezone: true }),
+    scope: text("scope"),
+    password: text("password"),
+    ...timestamps,
+  },
+  (t) => [
+    index("auth_accounts_user_idx").on(t.userId),
+    uniqueIndex("auth_accounts_provider_account_idx").on(t.providerId, t.accountId),
+  ],
+);
+
+/** Short-lived tokens (password reset, email verification). */
+export const authVerifications = pgTable(
+  "auth_verifications",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    identifier: text("identifier").notNull(),
+    value: text("value").notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    ...timestamps,
+  },
+  (t) => [index("auth_verifications_identifier_idx").on(t.identifier)],
+);
+
+/** Better Auth's own rate-limit counters (sign-in, sign-up, password reset). */
+export const authRateLimits = pgTable("auth_rate_limits", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  key: text("key").notNull().unique(),
+  count: integer("count").notNull(),
+  lastRequest: bigint("last_request", { mode: "number" }).notNull(),
 });
 
 /* ------------------------------------------------------------------ catalog */

@@ -25,6 +25,7 @@
     "@react-three/fiber": "^9.8.2",
     "@readium/navigator": "^2.11.1",
     "@readium/shared": "^2.6.0",
+    "better-auth": "^1.7.29",
     "dom-serializer": "^3.2.0",
     "domhandler": "^6.0.1",
     "domutils": "^4.1.2",

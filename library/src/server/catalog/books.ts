@@ -122,6 +122,16 @@ export async function listBooks(query: BookQuery = {}): Promise<BookCard[]> {
   return hydrate(rows);
 }
 
+/** Published books by id, as cards, in the order given. */
+export async function booksByIds(ids: string[]): Promise<BookCard[]> {
+  const unique = [...new Set(ids)];
+  if (unique.length === 0) return [];
+  const rows = await db.select().from(books).where(and(published, inArray(books.id, unique)));
+  const cards = await hydrate(rows);
+  const byId = new Map(cards.map((c) => [c.id, c]));
+  return unique.map((id) => byId.get(id)).filter((c): c is BookCard => Boolean(c));
+}
+
 async function hydrate(rows: (typeof books.$inferSelect)[]): Promise<BookCard[]> {
   if (rows.length === 0) return [];
   const ids = rows.map((r) => r.id);

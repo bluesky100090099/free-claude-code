@@ -5,9 +5,9 @@ import { AudioProvider } from "@/features/audio/AudioProvider";
 import { AtmosphereDock } from "@/features/seasons/AtmosphereDock";
 import { SeasonProvider, type EnvironmentServerSettings } from "@/features/seasons/SeasonProvider";
 
-export function Providers({ environment, children }: { environment: EnvironmentServerSettings; children: ReactNode }) {
+export function Providers({ environment, accountHemisphere, children }: { environment: EnvironmentServerSettings; accountHemisphere: "northern" | "southern" | null; children: ReactNode }) {
   return (
-    <SeasonProvider settings={environment}>
+    <SeasonProvider settings={environment} accountHemisphere={accountHemisphere}>
       <AudioProvider>
         {children}
         <AtmosphereDock />

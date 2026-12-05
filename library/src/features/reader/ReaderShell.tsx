@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { useAmbience } from "@/features/audio/AudioProvider";
 import { useSeason } from "@/features/seasons/SeasonProvider";
+import { addAccountBookmark, deleteAccountBookmark, putProgress, type AccountReading } from "./account-sync";
 import { EpubView } from "./EpubView";
 import { localBookmarks, localProgress, type LocalBookmark, type LocalLocator } from "./local-store";
 import { PdfView } from "./PdfView";
@@ -24,7 +25,7 @@ export type ReaderBook = {
 
 type Panel = "contents" | "search" | "bookmarks" | "display" | null;
 
-export function ReaderShell({ book, info, format }: { book: ReaderBook; info: ClientReaderInfo; format: "epub" | "pdf" }) {
+export function ReaderShell({ book, info, format, account }: { book: ReaderBook; info: ClientReaderInfo; format: "epub" | "pdf"; account: AccountReading | null }) {
   const [prefs, setPrefs] = useReaderPrefs();
   const theme = THEMES[prefs.theme];
   const controller = useRef<ReaderController>(null);
@@ -34,9 +35,16 @@ export function ReaderShell({ book, info, format }: { book: ReaderBook; info: Cl
   const [panel, setPanel] = useState<Panel>(null);
   const [boundaryDismissed, setBoundaryDismissed] = useState(false);
   // The shell is keyed by book and format, so these initialisers run once per book.
-  const [bookmarks, setBookmarks] = useState<LocalBookmark[]>(() => (typeof window === "undefined" ? [] : localBookmarks.list(book.id, format)));
+  // Signed in: bookmarks live in the account. Otherwise: in this browser only.
+  const [bookmarks, setBookmarks] = useState<LocalBookmark[]>(() => account?.bookmarks ?? (typeof window === "undefined" ? [] : localBookmarks.list(book.id, format)));
   const [announcement, setAnnouncement] = useState("");
-  const [initial] = useState<LocalLocator | null>(() => (typeof window === "undefined" ? null : (localProgress.get(book.id, format)?.locator ?? null)));
+  // Start from the most recent position: this browser's or the account's (other devices).
+  const [initial] = useState<LocalLocator | null>(() => {
+    const local = typeof window === "undefined" ? null : localProgress.get(book.id, format);
+    const remote = account?.progress?.locator.format === format ? account.progress : null;
+    if (local && remote) return (remote.updatedAt > local.updatedAt ? remote : local).locator;
+    return (remote ?? local)?.locator ?? null;
+  });
   const triggers = useRef<Partial<Record<Exclude<Panel, null>, HTMLButtonElement | null>>>({});
   const isPreview = info.access.level !== "full";
 
@@ -53,6 +61,32 @@ export function ReaderShell({ book, info, format }: { book: ReaderBook; info: Cl
     };
   }, [setReading, setReaderOpen]);
 
+  // Debounced save of the reading position to the account; flushed when the page is hidden.
+  const pendingSave = useRef<{ locator: LocalLocator; percent: number } | null>(null);
+  const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const flushSave = useCallback(
+    (keepalive = false) => {
+      if (saveTimer.current) clearTimeout(saveTimer.current);
+      saveTimer.current = null;
+      const p = pendingSave.current;
+      pendingSave.current = null;
+      if (p && account) void putProgress(book.id, p.locator, p.percent, keepalive);
+    },
+    [account, book.id],
+  );
+  useEffect(() => {
+    if (!account) return;
+    const onHide = () => flushSave(true);
+    const onVisibility = () => document.visibilityState === "hidden" && flushSave(true);
+    window.addEventListener("pagehide", onHide);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("pagehide", onHide);
+      document.removeEventListener("visibilitychange", onVisibility);
+      flushSave(true);
+    };
+  }, [account, flushSave]);
+
   const lastKey = useRef("");
   const onLocation = useCallback(
     (loc: ReaderLocation) => {
@@ -61,9 +95,14 @@ export function ReaderShell({ book, info, format }: { book: ReaderBook; info: Cl
       if (lastKey.current && lastKey.current !== key) playPageTurn();
       lastKey.current = key;
       localProgress.set(book.id, format, { locator: loc.locator, percent: loc.percent });
+      if (account) {
+        pendingSave.current = { locator: roundLocator(loc.locator), percent: loc.percent };
+        if (saveTimer.current) clearTimeout(saveTimer.current);
+        saveTimer.current = setTimeout(() => flushSave(), 1500);
+      }
       if (!loc.atBoundary) setBoundaryDismissed(false);
     },
-    [book.id, format, playPageTurn],
+    [book.id, format, playPageTurn, account, flushSave],
   );
 
   const closePanel = useCallback(() => {
@@ -98,19 +137,39 @@ export function ReaderShell({ book, info, format }: { book: ReaderBook; info: Cl
 
   const toggle = (p: Exclude<Panel, null>) => setPanel((cur) => (cur === p ? null : p));
 
-  const currentBookmark = location ? bookmarks.find((b) => JSON.stringify(b.locator) === JSON.stringify(roundLocator(location.locator))) : undefined;
-  const toggleBookmark = () => {
-    if (!location) return;
-    let next: LocalBookmark[];
-    if (currentBookmark) {
-      next = bookmarks.filter((b) => b.id !== currentBookmark.id);
-      setAnnouncement("Bookmark removed.");
-    } else {
-      next = [{ id: crypto.randomUUID(), locator: roundLocator(location.locator), label: location.label, createdAt: new Date().toISOString() }, ...bookmarks];
-      setAnnouncement("Bookmark added.");
+  const currentBookmark = location ? bookmarks.find((b) => sameLocator(b.locator, roundLocator(location.locator))) : undefined;
+  const removeBookmark = async (id: string) => {
+    if (account && !(await deleteAccountBookmark(book.id, id))) {
+      setAnnouncement("Couldn’t remove the bookmark. Check your connection and try again.");
+      return;
     }
-    setBookmarks(next);
-    localBookmarks.save(book.id, format, next);
+    setBookmarks((list) => {
+      const next = list.filter((b) => b.id !== id);
+      if (!account) localBookmarks.save(book.id, format, next);
+      return next;
+    });
+    setAnnouncement("Bookmark removed.");
+  };
+  const toggleBookmark = async () => {
+    if (!location) return;
+    if (currentBookmark) return removeBookmark(currentBookmark.id);
+    const locator = roundLocator(location.locator);
+    let added: LocalBookmark | null;
+    if (account) {
+      added = await addAccountBookmark(book.id, locator, location.label);
+      if (!added) {
+        setAnnouncement("Couldn’t save the bookmark. Check your connection and try again.");
+        return;
+      }
+    } else {
+      added = { id: crypto.randomUUID(), locator, label: location.label, createdAt: new Date().toISOString() };
+    }
+    setBookmarks((list) => {
+      const next = [added, ...list];
+      if (!account) localBookmarks.save(book.id, format, next);
+      return next;
+    });
+    setAnnouncement("Bookmark added.");
   };
 
   const fullscreen = () => {
@@ -144,7 +203,7 @@ export function ReaderShell({ book, info, format }: { book: ReaderBook; info: Cl
           <ToolButton label="Search" active={panel === "search"} onClick={() => toggle("search")} refCb={(el) => (triggers.current.search = el)} icon="M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM20 20l-4-4" />
           <ToolButton label="Bookmarks" active={panel === "bookmarks"} onClick={() => toggle("bookmarks")} refCb={(el) => (triggers.current.bookmarks = el)} icon="M4 4h9v15l-4.5-3L4 19zM16 6h5M16 10h5M16 14h5" />
           <ToolButton label="Display settings" active={panel === "display"} onClick={() => toggle("display")} refCb={(el) => (triggers.current.display = el)} icon="M4 19l5-14h1l5 14M6 14h7M16 19l3-8 3 8M17 16h4" />
-          <button type="button" className="reader-btn" onClick={toggleBookmark} aria-pressed={!!currentBookmark} disabled={!location} aria-label={currentBookmark ? "Remove bookmark from this page" : "Bookmark this page"} title={currentBookmark ? "Remove bookmark" : "Bookmark this page"}>
+          <button type="button" className="reader-btn" onClick={() => void toggleBookmark()} aria-pressed={!!currentBookmark} disabled={!location} aria-label={currentBookmark ? "Remove bookmark from this page" : "Bookmark this page"} title={currentBookmark ? "Remove bookmark" : "Bookmark this page"}>
             <Icon d="M6 4h12v16l-6-4-6 4z" fill={currentBookmark ? "currentColor" : "none"} />
           </button>
           <button type="button" className="reader-btn hidden sm:inline-flex" onClick={fullscreen} aria-label="Toggle full screen" title="Full screen">
@@ -202,12 +261,8 @@ export function ReaderShell({ book, info, format }: { book: ReaderBook; info: Cl
                   controller.current?.goTo(b.locator);
                   closePanel();
                 }}
-                onDelete={(id) => {
-                  const next = bookmarks.filter((b) => b.id !== id);
-                  setBookmarks(next);
-                  localBookmarks.save(book.id, format, next);
-                  setAnnouncement("Bookmark removed.");
-                }}
+                onDelete={(id) => void removeBookmark(id)}
+                synced={Boolean(account)}
               />
             ) : (
               <Display format={format} prefs={prefs} setPrefs={setPrefs} />
@@ -254,6 +309,12 @@ export function ReaderShell({ book, info, format }: { book: ReaderBook; info: Cl
 }
 
 const PANEL_TITLES = { contents: "Contents", search: "Search in this book", bookmarks: "Bookmarks", display: "Display" } as const;
+
+/** Compare positions by value (stored bookmarks may come back with keys in another order). */
+function sameLocator(a: LocalLocator, b: LocalLocator): boolean {
+  if (a.format === "pdf" || b.format === "pdf") return a.format === b.format && a.format === "pdf" && b.format === "pdf" && a.page === b.page;
+  return a.chapterIndex === b.chapterIndex && Math.abs(a.progress - b.progress) < 0.0005;
+}
 
 function roundLocator(l: LocalLocator): LocalLocator {
   return l.format === "epub" ? { ...l, progress: Math.round(l.progress * 1000) / 1000 } : l;
@@ -441,7 +502,7 @@ function Search({ controller, isPreview, onDone }: { controller: React.RefObject
   );
 }
 
-function Bookmarks({ list, onGo, onDelete }: { list: LocalBookmark[]; onGo: (b: LocalBookmark) => void; onDelete: (id: string) => void }) {
+function Bookmarks({ list, onGo, onDelete, synced }: { list: LocalBookmark[]; onGo: (b: LocalBookmark) => void; onDelete: (id: string) => void; synced: boolean }) {
   if (list.length === 0) {
     return <p className="text-sm">No bookmarks yet. Use the bookmark button in the toolbar to save your place.</p>;
   }
@@ -463,7 +524,7 @@ function Bookmarks({ list, onGo, onDelete }: { list: LocalBookmark[]; onGo: (b: 
         ))}
       </ul>
       <p className="mt-4 text-xs" style={{ color: "var(--reader-muted)" }}>
-        Bookmarks are saved in this browser.
+        {synced ? "Bookmarks are saved to your account and appear on all your devices." : "Bookmarks are saved in this browser. Sign in to keep them on all your devices."}
       </p>
     </>
   );

@@ -56,7 +56,7 @@ describe.skipIf(!enabled)("protected reading routes", async () => {
   }
 
   async function user(email: string, role: "reader" | "admin" = "reader") {
-    const [u] = await db.insert(s.users).values({ email, name: email, passwordHash: "x", role }).returning({ id: s.users.id });
+    const [u] = await db.insert(s.users).values({ email, name: email, emailVerified: true, role }).returning({ id: s.users.id });
     return u.id;
   }
 

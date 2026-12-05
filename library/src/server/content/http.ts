@@ -25,7 +25,7 @@ export const READ_LIMIT = { requests: 300, windowSeconds: 60 };
  * access. Returns a Response to send as-is when the request can't continue.
  */
 export async function readingGuard(req: Request, bookId: string): Promise<ReadingContext | Response> {
-  const userId = await getCurrentUserId();
+  const userId = await getCurrentUserId(req);
   if (!(await rateLimit(`read:${clientKey(req, userId)}`, READ_LIMIT.requests, READ_LIMIT.windowSeconds))) return tooMany();
   const ctx = await loadReadingContext(bookId, userId);
   return ctx ?? notFound();

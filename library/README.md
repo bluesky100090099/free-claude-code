@@ -18,6 +18,10 @@ npm run db:seed-files               # dev only: generated sample EPUB/PDF for tw
 npm run dev                         # http://localhost:3000
 ```
 
+Set `BETTER_AUTH_SECRET` in `.env.local` (`openssl rand -base64 32`). With the default
+`EMAIL_DRIVER=log`, confirmation and password-reset emails are printed to the dev server's
+console: open the link from there to confirm a new account.
+
 Checks: `npm run check` (route types + TypeScript, ESLint, unit and integration tests).
 Integration tests need `TEST_DATABASE_URL` (a separate database; migrations are applied
 automatically) and are skipped without it.
@@ -29,7 +33,7 @@ npm run build
 npm run test:e2e
 ```
 
-## What works today (Stages 1–4)
+## What works today (Stages 1–5)
 
 - **Homepage**: interactive 3D reading room (React Three Fiber) with featured books you can click,
   plus featured books, new releases, collections, popular books and search.
@@ -62,9 +66,18 @@ npm run test:e2e
   EPUB is never sent to the browser and visitors receive a separate preview-only PDF. This is
   access control, not DRM: see "Limitations" in the architecture doc.
 
+- **Accounts** (Better Auth): sign-up with email confirmation, sign-in, sign-out, password reset
+  by email (single-use, 1-hour links; all sessions signed out), database sessions in an
+  `HttpOnly` cookie, rate limits on every auth endpoint.
+- **Account settings** (`/account`): name, season hemisphere, change password, list of signed-in
+  devices with sign-out per device or everywhere.
+- **My library** (`/library`): continue reading, owned books, membership status, saved books
+  ("Save for later" on each book page). Signed-in readers' position and bookmarks are saved to
+  their account and follow them across devices.
+
 ## Not built yet
 
-Accounts (5), admin (6), purchases and memberships (7),
+Admin (6), purchases and memberships (7),
 real payment provider (8), deployment hardening and S3 storage (9). The access-control and
 preview rules these depend on are already implemented and tested in `src/domain/`.
 

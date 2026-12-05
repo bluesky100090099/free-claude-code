@@ -4,7 +4,7 @@ import { hash, verify } from "@node-rs/argon2";
 const OPTIONS = { memoryCost: 19456, timeCost: 2, parallelism: 1 } as const;
 
 export const PASSWORD_MIN = 10;
-export const PASSWORD_MAX = 200;
+export const PASSWORD_MAX = 128;
 
 export function hashPassword(password: string): Promise<string> {
   return hash(password, OPTIONS);

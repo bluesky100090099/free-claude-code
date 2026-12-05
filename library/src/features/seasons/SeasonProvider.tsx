@@ -41,7 +41,7 @@ function usePrefersReducedMotion() {
   return reduced;
 }
 
-export function SeasonProvider({ settings, children }: { settings: EnvironmentServerSettings; children: ReactNode }) {
+export function SeasonProvider({ settings, accountHemisphere = null, children }: { settings: EnvironmentServerSettings; accountHemisphere?: Hemisphere | null; children: ReactNode }) {
   const [prefs, setPrefsState] = useState<EnvironmentPrefs>(DEFAULT_PREFS);
   const [hydrated, setHydrated] = useState(false);
   const [now, setNow] = useState(() => Date.now());
@@ -64,7 +64,8 @@ export function SeasonProvider({ settings, children }: { settings: EnvironmentSe
   }, []);
 
   const hemisphere: Hemisphere =
-    prefs.hemisphere ?? (hydrated ? guessHemisphere(Intl.DateTimeFormat().resolvedOptions().timeZone) : "northern");
+    // A choice made on this device wins, then the account setting, then the time zone.
+    prefs.hemisphere ?? accountHemisphere ?? (hydrated ? guessHemisphere(Intl.DateTimeFormat().resolvedOptions().timeZone) : "northern");
 
   // Re-evaluate the calendar every 15 minutes, but never while a book is open.
   useEffect(() => {

@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import { site } from "@/config/site";
+import { getCurrentUser } from "@/server/auth/viewer";
 import { getEnvironmentSettings } from "@/server/settings";
 import { Providers } from "./Providers";
 import "./globals.css";
@@ -19,14 +20,14 @@ export const viewport: Viewport = {
 };
 
 export default async function RootLayout({ children }: LayoutProps<"/">) {
-  const environment = await getEnvironmentSettings();
+  const [environment, viewer] = await Promise.all([getEnvironmentSettings(), getCurrentUser()]);
   return (
     <html lang="en" className="h-full antialiased">
       <body className="flex min-h-full flex-col bg-paper text-ink">
         <a href="#main" className="skip-link">
           Skip to content
         </a>
-        <Providers environment={environment}>{children}</Providers>
+        <Providers environment={environment} accountHemisphere={viewer?.hemisphere ?? null}>{children}</Providers>
       </body>
     </html>
   );

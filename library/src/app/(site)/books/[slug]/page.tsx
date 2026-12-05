@@ -7,7 +7,9 @@ import { BookGrid } from "@/components/BookCard";
 import { appUrl, site } from "@/config/site";
 import { ContinueReading } from "@/features/reader/ContinueReading";
 import { authorLine, formatDate, formatPrice } from "@/lib/format";
-import { getCurrentUserId } from "@/server/auth/viewer";
+import { SaveBookButton } from "@/app/(site)/account/AccountForms";
+import { isSaved } from "@/server/account/library";
+import { getCurrentUser } from "@/server/auth/viewer";
 import { getBookBySlug, relatedBooks } from "@/server/catalog/books";
 import { loadReadingContext } from "@/server/content/access";
 import { readerInfo, type ReaderInfo } from "@/server/content/reader-info";
@@ -35,10 +37,12 @@ export default async function BookPage(props: PageProps<"/books/[slug]">) {
   if (!found) notFound();
   const { row, detail } = found;
 
-  const [rc, related, plans] = await Promise.all([
-    loadReadingContext(row.id, await getCurrentUserId()),
+  const viewer = await getCurrentUser();
+  const [rc, related, plans, saved] = await Promise.all([
+    loadReadingContext(row.id, viewer?.id ?? null),
     relatedBooks(row.id, 4),
     db.select().from(subscriptionPlans).where(eq(subscriptionPlans.active, true)),
+    viewer ? isSaved(viewer.id, row.id) : false,
   ]);
   const info = rc ? readerInfo(rc) : null;
   const plan = plans[0] ?? null;
@@ -149,6 +153,18 @@ export default async function BookPage(props: PageProps<"/books/[slug]">) {
             <div className="lg:sticky lg:top-24">
               <ReadingOptions slug={detail.slug} info={info} allowOnline={detail.allowOnlineReading} />
               <ContinueReading bookId={detail.id} slug={detail.slug} />
+              {viewer ? (
+                <div className="mt-4">
+                  <SaveBookButton bookId={detail.id} saved={saved} />
+                </div>
+              ) : (
+                <p className="text-sm text-muted">
+                  <Link href={`/sign-in?next=${encodeURIComponent(`/books/${detail.slug}`)}`} className="font-medium text-ink underline-offset-2 hover:underline">
+                    Sign in
+                  </Link>{" "}
+                  to save this book and sync your reading across devices.
+                </p>
+              )}
               <BuyingOptions detail={detail} plan={plan} info={info} />
             </div>
           </aside>

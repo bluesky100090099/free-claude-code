@@ -16,7 +16,7 @@ own `package.json`, lockfile, tests and docs. Nothing outside `library/` was cha
 | --- | --- | --- |
 | Framework | **Next.js 16 (App Router) + React 19 + TypeScript** | One codebase for SSR pages, server-only route handlers (content delivery, webhooks) and the client-side 3D scene. Cache Components is **off**: nearly every page depends on the session or entitlements, and the classic dynamic model is easier to reason about for authorization. |
 | Database | **PostgreSQL** via **Drizzle ORM** + `pg` | Relational data (orders, entitlements, subscriptions). Drizzle is typed and has no binary engine or codegen step. SQL migrations are committed. |
-| Auth | **Recommended for Stage 5: Better Auth** (maintained, Drizzle adapter, database sessions) with our Argon2id hashing. Until then every request is anonymous through one seam, `server/auth/viewer.ts` | See §9. Nothing outside `getCurrentUserId()` reads cookies or sessions, so the auth library can change without touching content delivery. |
+| Auth | **Better Auth 1.7** (Drizzle adapter, database sessions, email + password with confirmation) with our Argon2id hashing | See §9. Nothing outside `server/auth/viewer.ts` (`getCurrentUser()` / `getCurrentUserId()`) reads the session, so content delivery and access rules are unchanged by the auth library. |
 | Validation | **zod** | Every route handler, server action and upload is validated. |
 | 3D | **three + @react-three/fiber + drei** | A real, navigable scene. Geometry is procedural (instanced shelves and books, no heavy GLTF) so the first load stays small. Lazy-loaded, client-only. |
 | Audio | **Web Audio API, procedurally synthesised** soundscapes (rain, wind, thunder, birds, water, leaves, crickets) | No licensing risk and no download weight. Admins can upload licensed recordings per season and layer to replace any synthesised layer. |
@@ -83,7 +83,7 @@ Every request resolves the viewer **on the server** (`getCurrentUserId()`), is r
 | `epub/search?q=` | Search over readable text only. |
 | `pdf` | Full access: the original file. Otherwise a **separate preview PDF** (pages 1..N copied into a new document by pdf-lib, annotations removed) generated once per (checksum, N) and kept in private storage. |
 | `info` | TOC with locked flags, preview share, page counts, for the reader UI. |
-| `/api/me/progress`, `/api/me/bookmarks` | Account sync (401 until Stage 5). Same-origin check on writes. |
+| `/api/me/progress`, `/api/me/bookmarks` | Account sync for signed-in readers (401 otherwise). Same-origin check on writes. |
 
 All of these respond `Cache-Control: private, no-store`, `Vary: Cookie`, `nosniff`,
 `Cross-Origin-Resource-Policy: same-origin` and a `sandbox` CSP so a chapter opened directly
@@ -199,3 +199,84 @@ Migration implications (nothing has been changed yet):
 - Code impact is limited to `server/auth/viewer.ts` (`getCurrentUserId()`), the auth route
   handler and the sign-in pages. Content delivery, entitlements and tests do not change.
 - Risk: a third-party dependency in the auth path; pin the version and follow its security advisories.
+
+### Stage 5 migration plan (approved; written before implementation)
+
+Current state reviewed: `getCurrentUserId()` returned `null` for everyone; `sessions` and
+`password_reset_tokens` were never used; `users.password_hash` held only the seeded admin's
+Argon2id hash; content routes, `/api/me/*` and the reader call `getCurrentUserId()` and
+nothing else.
+
+1. **Library:** `better-auth` 1.7.x with the Drizzle adapter (Postgres), email + password only.
+   Telemetry disabled. No external service is contacted.
+2. **Schema migration** (one SQL migration):
+   - `users`: drop `password_hash` and `email_verified_at`; add `email_verified boolean` and
+     `image text`. Keep uuid ids (`advanced.database.generateId: "uuid"`), `role`, `hemisphere`.
+   - Drop `sessions` and `password_reset_tokens`.
+   - Add `auth_sessions`, `auth_accounts` (holds the credential password hash),
+     `auth_verifications` (reset and email-verification tokens) and `auth_rate_limits`.
+3. **Passwords:** Better Auth's `password.hash/verify` hooks call our existing Argon2id
+   functions; minimum 10 characters, maximum 128.
+4. **Roles:** `role` is a Better Auth additional field with `input: false`, so sign-up and
+   profile updates can never set it. Admin is assigned only by the seed (and later the admin UI).
+5. **Sessions:** database sessions (30 days, refreshed daily), no cookie cache, so sign-out
+   and revocation take effect on the next request. Cookies are `HttpOnly`, `SameSite=Lax`, and
+   `Secure` over HTTPS.
+6. **Viewer seam:** `getCurrentUserId()` now asks Better Auth for the session from the request
+   headers. Content routes, entitlement rules and preview logic are unchanged.
+7. **Password reset:** Better Auth's token flow (1 hour, single use), all sessions revoked on
+   reset. Emails go through `server/email` with drivers `log` (development: prints the link),
+   `memory` (tests) and `resend` (production, API key from the environment only).
+8. **Rate limiting:** Better Auth's limiter with database storage, stricter rules on sign-in,
+   sign-up and password reset.
+9. **Seed:** the admin is created as a user plus a `credential` account row with an Argon2id hash.
+10. **Data:** only development data exists, so nothing needs to be preserved; re-run
+    `npm run db:migrate && npm run db:seed` after pulling.
+
+### Stage 5 as built
+
+Everything in the plan above was implemented, with these decisions made along the way:
+
+- **Email confirmation is required** before an account can sign in. Purchases will attach to
+  accounts, so an account must belong to whoever controls the mailbox; it also means sign-up
+  gives the same answer for new and existing addresses (the existing owner gets an email
+  instead), so the form can't be used to discover who has an account.
+- **Better Auth endpoints that are switched off:** `/update-user` (profile changes go through
+  validated server actions that can only set name and hemisphere), `/change-email` and
+  `/delete-user` (both need a support process because purchases are tied to the account).
+- **Origin/CSRF checks are forced on** (`disableOriginCheck: false`), because Better Auth skips
+  them under `NODE_ENV=test` by default; tests therefore exercise the production behaviour.
+- **Cookies:** `ll.session_token`, `HttpOnly`, `SameSite=Lax`, `Path=/`, signed with
+  `BETTER_AUTH_SECRET`, `Secure` whenever `BETTER_AUTH_URL` is https. A public production
+  deployment with a non-https URL refuses to start; Better Auth refuses to start in production
+  without a secret.
+- **Rate limits** (Better Auth, stored in `auth_rate_limits`, keyed by client IP from
+  `X-Forwarded-For`): sign-in 10/min, sign-up 10/hour, password-reset requests 5/15 min,
+  resets 10/15 min, confirmation re-sends 5/15 min, password changes 10/15 min, everything
+  else 100/min.
+- **Email drivers:** `resend` (production; HTTP API, key from the environment), `log` (dev
+  console), `file` (browser tests), `memory` (integration tests). The non-sending drivers
+  refuse to run when `NODE_ENV=production` and `APP_URL` is not localhost.
+- **Seed:** creates the admin as a confirmed user with a `credential` account; it adds a
+  password only if the admin has none and never overwrites one.
+- **Viewer seam:** `getCurrentUser(req?)` returns `{ id, email, name, role, hemisphere,
+  sessionId }` or `null`. Route handlers pass their `Request`; pages and server actions call it
+  without arguments. Unconfirmed users are never treated as viewers.
+- **Reader sync:** signed-in readers' bookmarks are stored only in the account; position is
+  saved to the account (debounced, flushed on page hide) and also kept locally, and the reader
+  starts from whichever is newer.
+
+### Remaining security limitations (Stage 5)
+
+- No two-factor authentication or passkeys yet (Better Auth plugins exist; not enabled).
+- No breached-password check (e.g. Have I Been Pwned range API); only the 10-character minimum.
+- Rate limits are per IP. On Vercel `X-Forwarded-For` is set by the platform; behind another
+  proxy it must be overwritten by that proxy, or limits can be dodged by spoofing the header.
+  There is no per-account lockout, so a distributed attack on one account is limited only by
+  the per-IP limits and password strength.
+- Email changes and account deletion are not self-service yet.
+- Emails are only actually delivered once a Resend account and verified sending domain exist
+  (owner action; not created).
+- Sessions last 30 days (refreshed daily). Sign-out and revocation take effect immediately
+  because every request checks the session table.
+

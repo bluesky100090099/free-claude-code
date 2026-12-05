@@ -6,8 +6,12 @@ import { defineConfig, devices } from "@playwright/test";
  */
 const PORT = Number(process.env.E2E_PORT ?? 3200);
 
+/** Emails (confirmation, password reset) are written here by the `file` driver. */
+export const E2E_EMAIL_DIR = "./.e2e-emails";
+
 export default defineConfig({
   testDir: "./e2e",
+  globalSetup: "./e2e/global-setup.ts",
   fullyParallel: false,
   workers: 1,
   retries: 0,
@@ -25,7 +29,13 @@ export default defineConfig({
   webServer: {
     command: `npx next start -p ${PORT}`,
     url: `http://localhost:${PORT}`,
-    reuseExistingServer: true,
+    reuseExistingServer: false,
     timeout: 60_000,
+    env: {
+      APP_URL: `http://localhost:${PORT}`,
+      BETTER_AUTH_URL: `http://localhost:${PORT}`,
+      EMAIL_DRIVER: "file",
+      EMAIL_FILE_DIR: E2E_EMAIL_DIR,
+    },
   },
 });
