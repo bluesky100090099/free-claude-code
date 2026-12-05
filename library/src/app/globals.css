@@ -1,0 +1,182 @@
+@import "tailwindcss";
+
+/* Self-hosted fonts (no runtime request to a third-party font CDN) */
+@import "@fontsource/cormorant-garamond/500.css";
+@import "@fontsource/cormorant-garamond/600.css";
+@import "@fontsource/cormorant-garamond/500-italic.css";
+@import "@fontsource-variable/literata/index.css";
+@import "@fontsource-variable/literata/wght-italic.css";
+@import "@fontsource-variable/inter/index.css";
+
+/*
+ * Design tokens. A warm, paper-and-walnut palette with two restrained accents:
+ * brass (primary actions) and moss (secondary / success).
+ * Every text/background pair used in the UI meets WCAG AA (checked in tests/contrast.test.ts).
+ */
+:root {
+  --paper: #f7f2e8;
+  --paper-raised: #fffdf8;
+  --parchment: #ece2cf;
+  --line: #d9ccb4;
+  --ink: #1f1b16;
+  --ink-soft: #4a4238;
+  --muted: #6b6053;
+  --walnut: #2a1f17;
+  --walnut-soft: #3b2c21;
+  --brass: #8a5a1c;
+  --brass-bright: #c89448;
+  --brass-ink: #fffaf0;
+  --moss: #3f5b3a;
+  --danger: #9b2c2c;
+  --focus: #1f5fbf;
+}
+
+@theme inline {
+  --color-paper: var(--paper);
+  --color-paper-raised: var(--paper-raised);
+  --color-parchment: var(--parchment);
+  --color-line: var(--line);
+  --color-ink: var(--ink);
+  --color-ink-soft: var(--ink-soft);
+  --color-muted: var(--muted);
+  --color-walnut: var(--walnut);
+  --color-walnut-soft: var(--walnut-soft);
+  --color-brass: var(--brass);
+  --color-brass-bright: var(--brass-bright);
+  --color-brass-ink: var(--brass-ink);
+  --color-moss: var(--moss);
+  --color-danger: var(--danger);
+
+  --font-display: "Cormorant Garamond", "Iowan Old Style", Georgia, serif;
+  --font-serif: "Literata Variable", "Iowan Old Style", Georgia, serif;
+  --font-sans: "Inter Variable", ui-sans-serif, system-ui, sans-serif;
+
+  --ease-gentle: cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+
+html {
+  background: var(--paper);
+  color: var(--ink);
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  font-family: var(--font-sans);
+  font-feature-settings: "ss01", "cv11";
+  text-rendering: optimizeLegibility;
+}
+
+h1,
+h2,
+h3,
+.font-display {
+  font-family: var(--font-display);
+  font-weight: 500;
+  letter-spacing: -0.01em;
+}
+
+/* One consistent, highly visible focus ring for keyboard users. */
+:where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+::selection {
+  background: color-mix(in srgb, var(--brass-bright) 40%, transparent);
+}
+
+/* Skip link */
+.skip-link {
+  position: absolute;
+  left: 1rem;
+  top: -4rem;
+  z-index: 100;
+  padding: 0.6rem 1rem;
+  background: var(--walnut);
+  color: var(--paper);
+  border-radius: 6px;
+}
+.skip-link:focus {
+  top: 1rem;
+}
+
+/* Reusable component classes */
+@layer components {
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    min-height: 2.75rem;
+    padding: 0.6rem 1.25rem;
+    border-radius: 999px;
+    font-weight: 550;
+    font-size: 0.95rem;
+    transition:
+      background-color 160ms var(--ease-gentle),
+      color 160ms var(--ease-gentle),
+      border-color 160ms var(--ease-gentle);
+  }
+  .btn-primary {
+    background: var(--brass);
+    color: var(--brass-ink);
+  }
+  .btn-primary:hover {
+    background: #74490f;
+  }
+  .btn-secondary {
+    border: 1px solid var(--ink-soft);
+    color: var(--ink);
+  }
+  .btn-secondary:hover {
+    background: var(--parchment);
+  }
+  .btn-ghost-light {
+    border: 1px solid rgb(255 250 240 / 0.55);
+    color: var(--paper);
+  }
+  .btn-ghost-light:hover {
+    background: rgb(255 250 240 / 0.12);
+  }
+  .btn:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+  .field {
+    width: 100%;
+    min-height: 2.75rem;
+    padding: 0.55rem 0.85rem;
+    border-radius: 10px;
+    border: 1px solid var(--line);
+    background: var(--paper-raised);
+    color: var(--ink);
+  }
+  .field::placeholder {
+    color: var(--muted);
+  }
+  .eyebrow {
+    font-family: var(--font-sans);
+    font-size: 0.75rem;
+    font-weight: 600;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    color: var(--brass);
+  }
+  .card {
+    background: var(--paper-raised);
+    border: 1px solid var(--line);
+    border-radius: 16px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+}

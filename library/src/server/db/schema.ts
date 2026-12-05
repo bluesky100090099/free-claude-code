@@ -1,0 +1,503 @@
+import { sql } from "drizzle-orm";
+import {
+  boolean,
+  check,
+  date,
+  index,
+  integer,
+  jsonb,
+  pgEnum,
+  pgTable,
+  primaryKey,
+  text,
+  timestamp,
+  uniqueIndex,
+  uuid,
+} from "drizzle-orm/pg-core";
+
+/* ------------------------------------------------------------------ enums */
+
+export const userRole = pgEnum("user_role", ["reader", "admin"]);
+export const bookStatus = pgEnum("book_status", ["draft", "published", "archived"]);
+export const bookFormat = pgEnum("book_format", ["epub", "pdf"]);
+export const previewMode = pgEnum("preview_mode", ["percent", "chapters", "manual"]);
+export const contributorRole = pgEnum("contributor_role", [
+  "author",
+  "editor",
+  "translator",
+  "illustrator",
+  "narrator",
+]);
+export const orderStatus = pgEnum("order_status", [
+  "pending",
+  "paid",
+  "failed",
+  "canceled",
+  "refunded",
+]);
+export const entitlementSource = pgEnum("entitlement_source", ["purchase", "grant"]);
+export const subscriptionStatus = pgEnum("subscription_status", [
+  "incomplete",
+  "trialing",
+  "active",
+  "past_due",
+  "canceled",
+  "expired",
+]);
+export const billingInterval = pgEnum("billing_interval", ["month", "year"]);
+export const planScope = pgEnum("plan_scope", ["all_eligible", "selected"]);
+export const season = pgEnum("season", ["winter", "spring", "summer", "autumn"]);
+
+const timestamps = {
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true })
+    .notNull()
+    .defaultNow()
+    .$onUpdate(() => new Date()),
+};
+
+/* ------------------------------------------------------------------ identity */
+
+export const users = pgTable(
+  "users",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    email: text("email").notNull(),
+    name: text("name").notNull(),
+    passwordHash: text("password_hash").notNull(),
+    role: userRole("role").notNull().default("reader"),
+    emailVerifiedAt: timestamp("email_verified_at", { withTimezone: true }),
+    /** Hemisphere used for automatic seasons (null = infer / default northern). */
+    hemisphere: text("hemisphere"),
+    ...timestamps,
+  },
+  (t) => [uniqueIndex("users_email_lower_idx").on(sql`lower(${t.email})`)],
+);
+
+export const sessions = pgTable(
+  "sessions",
+  {
+    /** SHA-256 of the opaque token stored in the cookie. The raw token is never stored. */
+    tokenHash: text("token_hash").primaryKey(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    userAgent: text("user_agent"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("sessions_user_idx").on(t.userId)],
+);
+
+export const passwordResetTokens = pgTable("password_reset_tokens", {
+  tokenHash: text("token_hash").primaryKey(),
+  userId: uuid("user_id")
+    .notNull()
+    .references(() => users.id, { onDelete: "cascade" }),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  usedAt: timestamp("used_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+/* ------------------------------------------------------------------ catalog */
+
+/** Publishers make the catalog multi-tenant-ready; initially there is one (the owner). */
+export const publishers = pgTable("publishers", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  slug: text("slug").notNull().unique(),
+  name: text("name").notNull(),
+  ...timestamps,
+});
+
+export const contributors = pgTable("contributors", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  slug: text("slug").notNull().unique(),
+  name: text("name").notNull(),
+  bio: text("bio"),
+  ...timestamps,
+});
+
+export const books = pgTable(
+  "books",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    publisherId: uuid("publisher_id")
+      .notNull()
+      .references(() => publishers.id),
+    slug: text("slug").notNull().unique(),
+    title: text("title").notNull(),
+    subtitle: text("subtitle"),
+    /** Short description for cards and SEO. */
+    description: text("description").notNull().default(""),
+    /** Longer synopsis (plain text, paragraphs separated by blank lines). */
+    synopsis: text("synopsis").notNull().default(""),
+    language: text("language").notNull().default("en"),
+    publishedOn: date("published_on"),
+    pageCount: integer("page_count"),
+    status: bookStatus("status").notNull().default("draft"),
+
+    priceCents: integer("price_cents").notNull().default(0),
+    currency: text("currency").notNull().default("USD"),
+
+    /** Cover in private storage (served via /api/covers). Null → generated cover. */
+    coverKey: text("cover_key"),
+    /** Colours for the generated cover and the 3D spine. */
+    coverColor: text("cover_color").notNull().default("#4a3424"),
+    coverAccent: text("cover_accent").notNull().default("#c89448"),
+
+    previewMode: previewMode("preview_mode").notNull().default("percent"),
+    previewPercent: integer("preview_percent").notNull().default(50),
+    previewChapters: integer("preview_chapters"),
+    /** Manual boundary: {chapterIndex, blockIndex} for EPUB or {page} for PDF. */
+    previewManual: jsonb("preview_manual").$type<{
+      chapterIndex?: number;
+      blockIndex?: number;
+      page?: number;
+    }>(),
+
+    allowOnlineReading: boolean("allow_online_reading").notNull().default(true),
+    allowEpubDownload: boolean("allow_epub_download").notNull().default(false),
+    allowPdfDownload: boolean("allow_pdf_download").notNull().default(false),
+    subscriptionEligible: boolean("subscription_eligible").notNull().default(true),
+    /** Sold individually? (false = subscription-only). */
+    purchasable: boolean("purchasable").notNull().default(true),
+
+    featured: boolean("featured").notNull().default(false),
+    /** Cached popularity (purchases + reads); recomputed periodically. */
+    popularity: integer("popularity").notNull().default(0),
+    ...timestamps,
+  },
+  (t) => [
+    index("books_status_idx").on(t.status),
+    index("books_published_idx").on(t.publishedOn),
+    check("books_preview_percent_range", sql`${t.previewPercent} between 0 and 100`),
+    check("books_price_nonneg", sql`${t.priceCents} >= 0`),
+  ],
+);
+
+export const bookContributors = pgTable(
+  "book_contributors",
+  {
+    bookId: uuid("book_id")
+      .notNull()
+      .references(() => books.id, { onDelete: "cascade" }),
+    contributorId: uuid("contributor_id")
+      .notNull()
+      .references(() => contributors.id, { onDelete: "restrict" }),
+    role: contributorRole("role").notNull().default("author"),
+    position: integer("position").notNull().default(0),
+  },
+  (t) => [primaryKey({ columns: [t.bookId, t.contributorId, t.role] })],
+);
+
+export const genres = pgTable("genres", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  slug: text("slug").notNull().unique(),
+  name: text("name").notNull(),
+});
+
+export const bookGenres = pgTable(
+  "book_genres",
+  {
+    bookId: uuid("book_id")
+      .notNull()
+      .references(() => books.id, { onDelete: "cascade" }),
+    genreId: uuid("genre_id")
+      .notNull()
+      .references(() => genres.id, { onDelete: "cascade" }),
+  },
+  (t) => [primaryKey({ columns: [t.bookId, t.genreId] })],
+);
+
+export type ChapterManifest = {
+  index: number;
+  /** Path of the XHTML document inside the EPUB. */
+  href: string;
+  title: string;
+  /** Plain-text length, used for percentage previews. */
+  textLength: number;
+  /** Plain-text length of each top-level block, for block-precise preview boundaries. */
+  blockLengths: number[];
+};
+
+export type TocEntry = { title: string; chapterIndex: number; depth: number };
+
+export type FileManifest =
+  | { format: "epub"; chapters: ChapterManifest[]; toc: TocEntry[]; totalTextLength: number }
+  | { format: "pdf"; pageCount: number; toc: { title: string; page: number; depth: number }[] };
+
+export const bookFiles = pgTable(
+  "book_files",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    bookId: uuid("book_id")
+      .notNull()
+      .references(() => books.id, { onDelete: "cascade" }),
+    format: bookFormat("format").notNull(),
+    storageKey: text("storage_key").notNull(),
+    sizeBytes: integer("size_bytes").notNull(),
+    sha256: text("sha256").notNull(),
+    originalFilename: text("original_filename").notNull(),
+    manifest: jsonb("manifest").$type<FileManifest>().notNull(),
+    ...timestamps,
+  },
+  (t) => [uniqueIndex("book_files_book_format_idx").on(t.bookId, t.format)],
+);
+
+export const collections = pgTable("collections", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  slug: text("slug").notNull().unique(),
+  title: text("title").notNull(),
+  description: text("description").notNull().default(""),
+  featured: boolean("featured").notNull().default(false),
+  position: integer("position").notNull().default(0),
+  ...timestamps,
+});
+
+export const collectionBooks = pgTable(
+  "collection_books",
+  {
+    collectionId: uuid("collection_id")
+      .notNull()
+      .references(() => collections.id, { onDelete: "cascade" }),
+    bookId: uuid("book_id")
+      .notNull()
+      .references(() => books.id, { onDelete: "cascade" }),
+    position: integer("position").notNull().default(0),
+  },
+  (t) => [primaryKey({ columns: [t.collectionId, t.bookId] })],
+);
+
+/* ------------------------------------------------------------------ commerce */
+
+export const orders = pgTable(
+  "orders",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "restrict" }),
+    status: orderStatus("status").notNull().default("pending"),
+    provider: text("provider").notNull(),
+    /** Provider's checkout/payment id; unique per provider. */
+    providerRef: text("provider_ref"),
+    totalCents: integer("total_cents").notNull(),
+    currency: text("currency").notNull(),
+    paidAt: timestamp("paid_at", { withTimezone: true }),
+    ...timestamps,
+  },
+  (t) => [
+    index("orders_user_idx").on(t.userId),
+    uniqueIndex("orders_provider_ref_idx").on(t.provider, t.providerRef),
+  ],
+);
+
+export const orderItems = pgTable(
+  "order_items",
+  {
+    orderId: uuid("order_id")
+      .notNull()
+      .references(() => orders.id, { onDelete: "cascade" }),
+    bookId: uuid("book_id")
+      .notNull()
+      .references(() => books.id, { onDelete: "restrict" }),
+    /** Price captured at checkout time. */
+    priceCents: integer("price_cents").notNull(),
+    currency: text("currency").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.orderId, t.bookId] })],
+);
+
+/** Permanent ownership. Never deleted by subscription changes; only revoked (e.g. refund). */
+export const entitlements = pgTable(
+  "entitlements",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    bookId: uuid("book_id")
+      .notNull()
+      .references(() => books.id, { onDelete: "restrict" }),
+    source: entitlementSource("source").notNull(),
+    orderId: uuid("order_id").references(() => orders.id),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex("entitlements_user_book_source_idx").on(t.userId, t.bookId, t.source)],
+);
+
+export const subscriptionPlans = pgTable("subscription_plans", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  slug: text("slug").notNull().unique(),
+  name: text("name").notNull(),
+  description: text("description").notNull().default(""),
+  priceCents: integer("price_cents").notNull(),
+  currency: text("currency").notNull().default("USD"),
+  interval: billingInterval("interval").notNull().default("month"),
+  intervalCount: integer("interval_count").notNull().default(1),
+  scope: planScope("scope").notNull().default("all_eligible"),
+  /** With scope=selected: newly published eligible books are added automatically. */
+  includesNewReleases: boolean("includes_new_releases").notNull().default(true),
+  allowsDownloads: boolean("allows_downloads").notNull().default(false),
+  active: boolean("active").notNull().default(true),
+  /** Price id at the payment provider (e.g. Stripe price_...). */
+  providerPriceRef: text("provider_price_ref"),
+  ...timestamps,
+});
+
+export const subscriptionPlanBooks = pgTable(
+  "subscription_plan_books",
+  {
+    planId: uuid("plan_id")
+      .notNull()
+      .references(() => subscriptionPlans.id, { onDelete: "cascade" }),
+    bookId: uuid("book_id")
+      .notNull()
+      .references(() => books.id, { onDelete: "cascade" }),
+  },
+  (t) => [primaryKey({ columns: [t.planId, t.bookId] })],
+);
+
+export const subscriptions = pgTable(
+  "subscriptions",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "restrict" }),
+    planId: uuid("plan_id")
+      .notNull()
+      .references(() => subscriptionPlans.id),
+    status: subscriptionStatus("status").notNull().default("incomplete"),
+    provider: text("provider").notNull(),
+    providerRef: text("provider_ref"),
+    currentPeriodStart: timestamp("current_period_start", { withTimezone: true }),
+    currentPeriodEnd: timestamp("current_period_end", { withTimezone: true }),
+    cancelAtPeriodEnd: boolean("cancel_at_period_end").notNull().default(false),
+    ...timestamps,
+  },
+  (t) => [
+    index("subscriptions_user_idx").on(t.userId),
+    uniqueIndex("subscriptions_provider_ref_idx").on(t.provider, t.providerRef),
+  ],
+);
+
+/** Every webhook event processed, for idempotency and audit. */
+export const paymentEvents = pgTable(
+  "payment_events",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    provider: text("provider").notNull(),
+    providerEventId: text("provider_event_id").notNull(),
+    type: text("type").notNull(),
+    payload: jsonb("payload").notNull(),
+    processedAt: timestamp("processed_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex("payment_events_provider_event_idx").on(t.provider, t.providerEventId)],
+);
+
+/* ------------------------------------------------------------------ reading */
+
+export type Locator =
+  | { format: "epub"; chapterIndex: number; /** 0..1 scroll position within chapter */ progress: number }
+  | { format: "pdf"; page: number };
+
+export const readingProgress = pgTable(
+  "reading_progress",
+  {
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    bookId: uuid("book_id")
+      .notNull()
+      .references(() => books.id, { onDelete: "cascade" }),
+    locator: jsonb("locator").$type<Locator>().notNull(),
+    /** 0..100 of the whole book. */
+    percent: integer("percent").notNull().default(0),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.bookId] })],
+);
+
+export const bookmarks = pgTable(
+  "bookmarks",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    bookId: uuid("book_id")
+      .notNull()
+      .references(() => books.id, { onDelete: "cascade" }),
+    locator: jsonb("locator").$type<Locator>().notNull(),
+    label: text("label").notNull().default(""),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("bookmarks_user_book_idx").on(t.userId, t.bookId)],
+);
+
+export const savedBooks = pgTable(
+  "saved_books",
+  {
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    bookId: uuid("book_id")
+      .notNull()
+      .references(() => books.id, { onDelete: "cascade" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.bookId] })],
+);
+
+export const downloads = pgTable(
+  "downloads",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    bookId: uuid("book_id")
+      .notNull()
+      .references(() => books.id, { onDelete: "cascade" }),
+    format: bookFormat("format").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("downloads_user_idx").on(t.userId)],
+);
+
+/* ------------------------------------------------------------------ settings */
+
+/** Small key/value store for admin-configurable settings (seasonal schedule, etc.). */
+export const siteSettings = pgTable("site_settings", {
+  key: text("key").primaryKey(),
+  value: jsonb("value").notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true })
+    .notNull()
+    .defaultNow()
+    .$onUpdate(() => new Date()),
+});
+
+/** Optional licensed recordings that replace a synthesised soundscape layer. */
+export const audioAssets = pgTable("audio_assets", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  season: season("season").notNull(),
+  /** Layer id from the season config, e.g. "rain", "wind", "birds". */
+  layer: text("layer").notNull(),
+  storageKey: text("storage_key").notNull(),
+  mimeType: text("mime_type").notNull(),
+  /** Free text: licence name + source, shown in the credits. Required. */
+  license: text("license").notNull(),
+  attribution: text("attribution").notNull().default(""),
+  gain: integer("gain").notNull().default(70),
+  active: boolean("active").notNull().default(true),
+  ...timestamps,
+});
+
+/** Fixed-window rate-limit counters (works across multiple server instances). */
+export const rateLimits = pgTable("rate_limits", {
+  key: text("key").primaryKey(),
+  windowStart: timestamp("window_start", { withTimezone: true }).notNull(),
+  count: integer("count").notNull().default(0),
+});
