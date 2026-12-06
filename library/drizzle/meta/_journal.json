@@ -22,6 +22,20 @@
       "when": 1796508439624,
       "tag": "0002_better_auth",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1796509857867,
+      "tag": "0003_admin_audit_log",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1796509858578,
+      "tag": "0004_role_guard",
+      "breakpoints": true
     }
   ]
 }

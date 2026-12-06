@@ -8,6 +8,7 @@ import { PDFDocument } from "pdf-lib";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildSampleEpub } from "../../scripts/fixtures/sample-epub";
 import { buildSamplePdf } from "../../scripts/fixtures/sample-pdf";
+import { insertUser } from "./users";
 
 const viewer = vi.hoisted(() => ({ userId: null as string | null }));
 vi.mock("@/server/auth/viewer", () => ({ getCurrentUserId: async () => viewer.userId }));
@@ -55,10 +56,7 @@ describe.skipIf(!enabled)("protected reading routes", async () => {
     return manifest;
   }
 
-  async function user(email: string, role: "reader" | "admin" = "reader") {
-    const [u] = await db.insert(s.users).values({ email, name: email, emailVerified: true, role }).returning({ id: s.users.id });
-    return u.id;
-  }
+  const user = (email: string, role: "reader" | "admin" = "reader") => insertUser(db as never, email, role);
 
   async function setPreview(values: Partial<typeof s.books.$inferInsert>) {
     await db.update(s.books).set(values).where(eq(s.books.id, ids.book));

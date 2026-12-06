@@ -62,6 +62,19 @@ describe("EPUB ingestion", async () => {
     zip.file("META-INF/container.xml", `<container><rootfiles><rootfile full-path="../evil.opf"/></rootfiles></container>`);
     await expect(openEpub(await zip.generateAsync({ type: "uint8array" }))).rejects.toThrow(/package document/);
   });
+
+  it("rejects DRM-protected or encrypted EPUBs but accepts font obfuscation", async () => {
+    const withFile = async (name: string, content: string) => {
+      const zip = await JSZip.loadAsync(bytes);
+      zip.file(name, content);
+      return zip.generateAsync({ type: "uint8array" });
+    };
+    const enc = (alg: string) =>
+      `<encryption xmlns="urn:oasis:names:tc:opendocument:xmlns:container" xmlns:enc="http://www.w3.org/2001/04/xmlenc#"><enc:EncryptedData><enc:EncryptionMethod Algorithm="${alg}"/><enc:CipherData><enc:CipherReference URI="OEBPS/text/ch1.xhtml"/></enc:CipherData></enc:EncryptedData></encryption>`;
+    await expect(openEpub(await withFile("META-INF/rights.xml", "<rights/>"))).rejects.toThrow(/DRM/);
+    await expect(openEpub(await withFile("META-INF/encryption.xml", enc("http://www.w3.org/2001/04/xmlenc#aes128-cbc")))).rejects.toThrow(/encrypted or protected/);
+    await expect(openEpub(await withFile("META-INF/encryption.xml", enc("http://www.idpf.org/2008/embedding")))).resolves.toBeTruthy();
+  });
 });
 
 describe("XHTML blocks, truncation and sanitising", () => {

@@ -6,8 +6,11 @@
  */
 import { createHash } from "node:crypto";
 import { eq, sql } from "drizzle-orm";
-import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildSampleEpub } from "../../scripts/fixtures/sample-epub";
+
+// Outside a Next.js request there is no cache to revalidate (used by the admin upload route).
+vi.mock("next/cache", () => ({ revalidatePath: () => {}, revalidateTag: () => {} }));
 
 const enabled = process.env.INTEGRATION === "1";
 const ORIGIN = "http://localhost:3000";
@@ -422,6 +425,60 @@ describe.skipIf(!enabled)("authentication (Better Auth)", async () => {
       const theirs = await library.personalLibrary(other.id);
       expect(theirs.owned).toEqual([]);
       expect(theirs.saved).toEqual([]);
+    });
+  });
+
+  describe("administrators (real sessions, no mocks)", () => {
+    it("only a session whose user was provisioned as admin can use admin routes", async () => {
+      const { setUserRole } = await import("@/server/admin/provisioning");
+      const filesRoute = await import("@/app/api/admin/books/[bookId]/files/route");
+      const upload = (cookie: string) => {
+        const body = new FormData();
+        body.set("file", new File([Buffer.from("not an epub")], "x.epub"));
+        const base = withCookie(cookie);
+        const req = new Request(`${ORIGIN}/api/admin/books/${bookId}/files?format=epub`, { method: "POST", body, headers: { cookie, origin: ORIGIN, host: base.headers.get("host")!, "x-forwarded-for": ip } });
+        return filesRoute.POST(req, { params: Promise.resolve({ bookId }) } as never);
+      };
+      const readerCookie = await registerVerified("plain-reader@test.invalid");
+      expect((await upload(readerCookie)).status).toBe(404);
+      expect((await upload("ll.session_token=forged.value")).status).toBe(401);
+
+      const adminCookie = await registerVerified("real-admin@test.invalid");
+      // Same session, before and after provisioning: the role is read from the database on each request.
+      expect((await upload(adminCookie)).status).toBe(404);
+      await setUserRole(db as never, { email: "real-admin@test.invalid", role: "admin", actorLabel: "cli:test" });
+      const res = await upload(adminCookie);
+      expect(res.status).toBe(400); // past authorization, refused by the EPUB validation
+      expect((await res.json()).error).toMatch(/isn’t an EPUB/);
+      await setUserRole(db as never, { email: "real-admin@test.invalid", role: "reader", actorLabel: "cli:test", allowLastAdminRemoval: true });
+      expect((await upload(adminCookie)).status).toBe(404);
+    });
+  });
+
+  describe("when email can't be sent", () => {
+    it("sign-up fails safely: no session, no unverified sign-in, and the link isn't exposed", async () => {
+      vi.stubEnv("EMAIL_DRIVER", "resend");
+      vi.stubEnv("RESEND_API_KEY", "re_test_key");
+      vi.stubEnv("EMAIL_FROM", "hello@books.example.com");
+      const fetchMock = vi.fn(async () => new Response("unavailable", { status: 503 }));
+      vi.stubGlobal("fetch", fetchMock);
+      const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        const res = await call("/sign-up/email", { body: { email: "no-mail@test.invalid", password: "correct horse battery", name: "No Mail", callbackURL: "/library" } });
+        expect(fetchMock).toHaveBeenCalled();
+        expect(sessionCookie(res)).toBeUndefined();
+        expect(JSON.stringify(await res.json().catch(() => ({})))).not.toMatch(/token=|verify-email/);
+        const u = await userByEmail("no-mail@test.invalid");
+        if (u) expect(u.emailVerified).toBe(false);
+        const signIn = await call("/sign-in/email", { body: { email: "no-mail@test.invalid", password: "correct horse battery" } });
+        expect(signIn.status).not.toBe(200);
+        expect(sessionCookie(signIn)).toBeUndefined();
+        for (const call of errors.mock.calls) expect(JSON.stringify(call)).not.toMatch(/verify-email\?token=/);
+      } finally {
+        errors.mockRestore();
+        vi.unstubAllGlobals();
+        vi.unstubAllEnvs();
+      }
     });
   });
 });

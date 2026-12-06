@@ -219,6 +219,7 @@ nothing else.
    functions; minimum 10 characters, maximum 128.
 4. **Roles:** `role` is a Better Auth additional field with `input: false`, so sign-up and
    profile updates can never set it. Admin is assigned only by the seed (and later the admin UI).
+   *Superseded in Stage 6: the seed no longer creates admins; see “Administrator provisioning”.*
 5. **Sessions:** database sessions (30 days, refreshed daily), no cookie cache, so sign-out
    and revocation take effect on the next request. Cookies are `HttpOnly`, `SameSite=Lax`, and
    `Secure` over HTTPS.
@@ -257,8 +258,9 @@ Everything in the plan above was implemented, with these decisions made along th
 - **Email drivers:** `resend` (production; HTTP API, key from the environment), `log` (dev
   console), `file` (browser tests), `memory` (integration tests). The non-sending drivers
   refuse to run when `NODE_ENV=production` and `APP_URL` is not localhost.
-- **Seed:** creates the admin as a confirmed user with a `credential` account; it adds a
-  password only if the admin has none and never overwrites one.
+- **Seed:** created the admin as a confirmed user with a `credential` account. *Removed before
+  Stage 6: a seeded admin with a configured password was a predictable-credential risk; see
+  “Administrator provisioning”.*
 - **Viewer seam:** `getCurrentUser(req?)` returns `{ id, email, name, role, hemisphere,
   sessionId }` or `null`. Route handlers pass their `Request`; pages and server actions call it
   without arguments. Unconfirmed users are never treated as viewers.
@@ -280,3 +282,89 @@ Everything in the plan above was implemented, with these decisions made along th
 - Sessions last 30 days (refreshed daily). Sign-out and revocation take effect immediately
   because every request checks the session table.
 
+
+## 10. Stage 6: admin dashboard (as built)
+
+### Administrator provisioning
+
+- **No fixed or default admin credentials.** The seed creates no accounts; `ADMIN_EMAIL` and
+  `SEED_ADMIN_PASSWORD` were removed from `.env.example`. A production server with
+  `SEED_ADMIN_PASSWORD` set refuses to serve.
+- **Only `npm run admin -- grant|revoke <email>`** (`scripts/admin.ts` →
+  `server/admin/provisioning.ts`) changes a role. The person must already have signed up and
+  confirmed their email, so no password ever passes through the tool. It refuses a non-local
+  database unless `--host=<host>` repeats it, refuses to remove the last administrator unless
+  `--allow-last` is given, and writes an audit entry (`actor: cli:<os user>`).
+- **Database guard** (`drizzle/0004_role_guard.sql`): the `users_role_guard` trigger rejects
+  inserting a non-reader or changing `users.role` unless the transaction has set
+  `app.role_change = 'allowed'`, which only the provisioning function does. Better Auth's
+  `role` field is `input: false`, no route or server action imports the provisioning module
+  (checked by a test), and the admin UI has no role control. The trigger protects against
+  application bugs; it is not a defence against someone who already holds the database
+  credentials, who could equally run the provisioning command.
+
+### Authorisation
+
+Every admin surface checks the role on the server, on every request, from the database
+session (`server/admin/guard.ts`):
+
+- Pages: `app/admin/layout.tsx` and each page call `requireAdminPage()`. Signed-out visitors
+  are redirected to sign-in; signed-in non-admins get a 404, so the dashboard's existence
+  isn't confirmed.
+- Server actions (`app/admin/actions.ts`): each calls `requireAdminAction()` before parsing input.
+- Route handlers (`app/api/admin/…`): `requireAdminRequest()` returns 403 for a cross-site
+  write (Origin check), 401 when signed out, 404 for non-admins.
+- The header's “Admin” link is a convenience only; tests call every action and route directly
+  as anonymous users and readers.
+
+### Books and files
+
+- Status: any of draft, published and archived can move to the others. Publishing requires a
+  short description and a validated EPUB or PDF. Unpublishing (back to draft) is refused while
+  readers have active access to the book; archiving removes it from the store but keeps it in
+  their libraries. Only drafts with no access records and no orders can be deleted. The slug is fixed
+  once a book has been published.
+- Drafts are invisible to the public store, book pages, covers and the reader API (404);
+  admins can open them in the reader.
+- Uploads go to `POST /api/admin/books/[id]/files?format=epub|pdf` (multipart). The file is
+  checked by magic bytes and then by the same `openEpub`/`openPdf` + manifest builders the reader
+  uses (encrypted, DRM-protected, malformed or unsafe files are rejected with a specific
+  message), hashed (SHA-256), and stored privately under a random key. The database row is
+  swapped in a transaction and the old object deleted afterwards. Files are only ever served
+  through the authorised reader routes; there is no public URL for an original EPUB or PDF.
+- Limits: book files 100 MB, covers 5 MB (PNG, JPEG or WebP, checked by content). A
+  `Content-Length` over the limit is refused with 413 before the body is read.
+- Free preview: percentage, number of chapters or an exact place (EPUB), and a page count for
+  PDFs; validated against the uploaded file's manifest and summarised in plain language.
+  Delivery enforces it on every request (unchanged from Stage 4).
+
+### Readers, access and memberships
+
+- Readers list (paged, search by name or email) and detail: account basics, confirmation
+  status, active sessions, books they have access to, memberships, saved-book count. No passwords or tokens are shown.
+- Book access: admins can grant a published book to a reader, revoke and restore grants.
+- Memberships: admins can add a **manual** membership (provider `manual`, a chosen plan and end
+  date) and end it. Membership plans can be edited. Nothing contacts a payment provider and no
+  order is created; this is for comps and testing until Stage 7.
+
+### Activity log
+
+`admin_audit_log` records who did what, to which object, a small JSON summary of the change
+and the client IP, written in the same transaction as the change (so a failed change leaves no
+entry and a logged change always happened). Shown at `/admin/audit` and on each book page.
+
+### Stage 6 limitations
+
+- **Upload size on Vercel:** function request bodies are limited to 4.5 MB by default, so
+  larger EPUB/PDF uploads need direct-to-storage uploads (planned with S3/R2 in Stage 9).
+  Local storage (`STORAGE_DIR`) is not persistent on Vercel; production needs object storage.
+- Replacing a book's file can invalidate readers' saved positions and bookmarks for that book
+  (the locator may no longer exist); readers then start from the beginning.
+- The EPUB/PDF download flags are recorded but downloads are not built yet.
+- Seasons, audio and collections management, orders and analytics from the Stage 6 line of the
+  plan are not in this stage's request and remain to be done (collections can still be edited
+  in the seed).
+- There is no in-app role management by design; the audit log is append-only by convention
+  (the application never updates or deletes it) but not enforced by a database permission.
+- A production instance that fails its configuration check stays up and returns 500 for every
+  request (Next.js behaviour when instrumentation throws), rather than exiting.

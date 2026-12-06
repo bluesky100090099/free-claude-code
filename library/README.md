@@ -13,7 +13,7 @@ cp .env.example .env.local          # then edit values
 createdb library_dev                # or point DATABASE_URL at any Postgres
 npm install
 npm run db:migrate                  # apply SQL migrations in drizzle/
-npm run db:seed                     # sample catalogue + admin (ADMIN_EMAIL / SEED_ADMIN_PASSWORD)
+npm run db:seed                     # sample catalogue (creates no accounts)
 npm run db:seed-files               # dev only: generated sample EPUB/PDF for two seeded books
 npm run dev                         # http://localhost:3000
 ```
@@ -33,7 +33,37 @@ npm run build
 npm run test:e2e
 ```
 
-## What works today (Stages 1–5)
+## Administrators
+
+No administrator account or password exists in the repository, the seed or any default
+configuration. To make someone an administrator:
+
+1. They create an account through the normal **Sign up** page and confirm their email.
+2. Someone holding the database credentials runs, on a trusted machine:
+
+   ```bash
+   npm run admin -- grant owner@example.com     # make an administrator
+   npm run admin -- list                        # show administrators
+   npm run admin -- revoke someone@example.com  # back to reader (refuses to remove the last admin
+                                                #   unless --allow-last is given)
+   ```
+
+   For a database that isn't on this machine (e.g. production), add `--host=<database host>`
+   to confirm the target. The tool never asks for or stores a password.
+3. They sign in as usual; an **Admin** link appears in the header, leading to `/admin`.
+
+The database itself rejects any other change to `users.role` (trigger `users_role_guard`),
+and every grant, revoke and admin action is written to the activity log (`/admin/audit`).
+
+## Production configuration
+
+A public production server refuses to serve requests (every request fails with 500 and the log names the missing settings, never their values) unless `APP_URL` and `BETTER_AUTH_URL` are
+https, `BETTER_AUTH_SECRET` has at least 32 characters, `EMAIL_DRIVER=resend` with
+`RESEND_API_KEY` and `EMAIL_FROM` set, and `SEED_ADMIN_PASSWORD` is absent. The development
+email drivers (`log`, `file`, `memory`) refuse to send in production. If Resend rejects a
+message, sign-up fails with a generic error, no session is created and the link is not leaked (tested).
+
+## What works today (Stages 1–6)
 
 - **Homepage**: interactive 3D reading room (React Three Fiber) with featured books you can click,
   plus featured books, new releases, collections, popular books and search.
@@ -75,9 +105,18 @@ npm run test:e2e
   ("Save for later" on each book page). Signed-in readers' position and bookmarks are saved to
   their account and follow them across devices.
 
+- **Admin dashboard** (`/admin`, administrators only): overview and library statistics;
+  books (create drafts, edit title, subtitle, slug, descriptions, language, price, dates,
+  availability flags, cover colours; publish, unpublish, archive, restore; delete drafts);
+  secure EPUB/PDF upload with the reader's validation, stored privately; covers (PNG, JPEG,
+  WebP); free-preview boundaries (percentage, chapters or exact place, PDF pages) with a live
+  summary of what visitors get; contributors and categories; readers and their accounts;
+  book-access grants and manual memberships (no payments); membership plans; activity log.
+  Admins can open drafts in the reader to check them.
+
 ## Not built yet
 
-Admin (6), purchases and memberships (7),
+Purchases and memberships (7),
 real payment provider (8), deployment hardening and S3 storage (9). The access-control and
 preview rules these depend on are already implemented and tested in `src/domain/`.
 

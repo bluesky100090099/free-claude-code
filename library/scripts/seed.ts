@@ -1,7 +1,7 @@
 /**
  * Development seed: one publisher, sample author, genres, collections, a subscription
- * plan, an admin account and sample books (metadata only; files come from `seed:files`).
- * Safe to re-run: it upserts by slug/email.
+ * plan and sample books (metadata only; files come from `seed:files`). It creates no user
+ * accounts. Safe to re-run: it upserts by slug.
  *
  * All titles and descriptions are original placeholder content: replace them with your own.
  */
@@ -13,7 +13,6 @@ import { sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
 import * as s from "../src/server/db/schema";
-import { hashPassword } from "../src/server/auth/password";
 
 const pool = new Pool({ connectionString: process.env.DATABASE_URL });
 const db = drizzle(pool, { schema: s });
@@ -300,25 +299,10 @@ async function main() {
     })
     .onConflictDoNothing();
 
-  const adminEmail = process.env.ADMIN_EMAIL;
-  const adminPassword = process.env.SEED_ADMIN_PASSWORD;
-  if (adminEmail && adminPassword) {
-    if (process.env.NODE_ENV === "production") throw new Error("Refusing to seed an admin password in production");
-    if (adminPassword.length < 10) throw new Error("SEED_ADMIN_PASSWORD must be at least 10 characters");
-    // Same shape Better Auth creates: a verified user plus a "credential" account holding
-    // the Argon2id hash. An existing password is never overwritten.
-    const email = adminEmail.trim().toLowerCase();
-    await db.insert(s.users).values({ email, name: "Site Owner", emailVerified: true, role: "admin" }).onConflictDoNothing();
-    const [user] = await db.select({ id: s.users.id }).from(s.users).where(sql`lower(${s.users.email}) = ${email}`);
-    const [credential] = await db
-      .select({ id: s.authAccounts.id })
-      .from(s.authAccounts)
-      .where(sql`${s.authAccounts.userId} = ${user.id} and ${s.authAccounts.providerId} = 'credential'`);
-    // Only add a password when the admin has none (e.g. after the Stage 5 migration).
-    if (!credential) {
-      await db.insert(s.authAccounts).values({ userId: user.id, accountId: user.id, providerId: "credential", password: await hashPassword(adminPassword) });
-      await db.update(s.users).set({ emailVerified: true }).where(sql`${s.users.id} = ${user.id}`);
-    }
+  // No accounts are created here, and no password is ever seeded. Administrators are
+  // provisioned with `npm run admin -- grant <email>` after signing up normally.
+  if (process.env.SEED_ADMIN_PASSWORD) {
+    console.warn("SEED_ADMIN_PASSWORD is no longer used and should be removed from your environment.");
   }
 
   console.log(`Seeded ${BOOKS.length} books, ${COLLECTIONS.length} collections, ${GENRES.length} genres.`);

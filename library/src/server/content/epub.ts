@@ -102,6 +102,16 @@ export async function openEpub(bytes: Uint8Array): Promise<EpubPackage> {
     throw new EpubError("Missing or wrong EPUB mimetype");
   }
 
+  // DRM: Adobe ADEPT and similar schemes add rights.xml and list encrypted resources in
+  // encryption.xml. Only the standard font-obfuscation algorithms are acceptable there.
+  if (zip.file("META-INF/rights.xml")) throw new EpubError("This EPUB is protected with DRM. Upload the DRM-free original.");
+  const encryption = zip.file("META-INF/encryption.xml");
+  if (encryption) {
+    const algorithms = [...(await encryption.async("string")).matchAll(/Algorithm\s*=\s*["']([^"']+)["']/g)].map((m) => m[1]);
+    const fontObfuscation = new Set(["http://www.idpf.org/2008/embedding", "http://ns.adobe.com/pdf/enc#RC"]);
+    if (algorithms.some((a) => !fontObfuscation.has(a))) throw new EpubError("This EPUB is encrypted or protected with DRM. Upload the DRM-free original.");
+  }
+
   const container = xml.parse(await readText(zip, "META-INF/container.xml"));
   const rootfile = container?.container?.rootfiles?.rootfile?.[0];
   const opfPath = rootfile?.["@full-path"];

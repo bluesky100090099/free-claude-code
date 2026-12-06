@@ -1,4 +1,4 @@
-import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { assertSafeKey, type StorageDriver } from "./types";
 
@@ -49,5 +49,7 @@ export class LocalStorageDriver implements StorageDriver {
     const full = this.resolve(key);
     await rm(full, { force: true });
     await rm(`${full}.meta.json`, { force: true });
+    // Keys are <namespace>/<uuid>/file.ext: remove the now-empty per-object folder too.
+    await rmdir(path.dirname(full)).catch(() => {});
   }
 }

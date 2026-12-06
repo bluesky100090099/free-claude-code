@@ -582,3 +582,28 @@ export const rateLimits = pgTable("rate_limits", {
   windowStart: timestamp("window_start", { withTimezone: true }).notNull(),
   count: integer("count").notNull().default(0),
 });
+
+/* ------------------------------------------------------------------ administration */
+
+/**
+ * Append-only record of administrative actions (who, what, when, from where). Written by
+ * the admin dashboard and the admin provisioning command; never shown to readers.
+ */
+export const adminAuditLog = pgTable(
+  "admin_audit_log",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    /** Null for actions taken by the command-line provisioning tool, or if the admin was deleted. */
+    actorId: uuid("actor_id").references(() => users.id, { onDelete: "set null" }),
+    /** Email of the admin, or "cli:<os user>" for the provisioning command. Kept if the user is deleted. */
+    actorLabel: text("actor_label").notNull(),
+    action: text("action").notNull(),
+    targetType: text("target_type").notNull(),
+    targetId: text("target_id"),
+    summary: text("summary").notNull().default(""),
+    details: jsonb("details").$type<Record<string, unknown>>().notNull().default({}),
+    ipAddress: text("ip_address"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("admin_audit_created_idx").on(t.createdAt), index("admin_audit_target_idx").on(t.targetType, t.targetId)],
+);

@@ -220,10 +220,14 @@ export type BookDetail = BookCard & {
   publisher: string | null;
 };
 
-/** A published book by slug, with contributors. Drafts and archived books are not public. */
-export async function getBookBySlug(slug: string): Promise<{ row: typeof books.$inferSelect; detail: BookDetail } | null> {
+/**
+ * A published book by slug, with contributors. Drafts and archived books are not public;
+ * `anyStatus` is only for callers that have already confirmed the viewer is an administrator
+ * (the reader's admin preview of drafts).
+ */
+export async function getBookBySlug(slug: string, opts: { anyStatus?: boolean } = {}): Promise<{ row: typeof books.$inferSelect; detail: BookDetail } | null> {
   if (!/^[a-z0-9-]{1,120}$/.test(slug)) return null;
-  const [row] = await db.select().from(books).where(and(eq(books.slug, slug), published));
+  const [row] = await db.select().from(books).where(opts.anyStatus ? eq(books.slug, slug) : and(eq(books.slug, slug), published));
   if (!row) return null;
   const [[card], people, [pub]] = await Promise.all([
     hydrate([row]),

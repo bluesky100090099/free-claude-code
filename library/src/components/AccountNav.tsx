@@ -19,6 +19,12 @@ export async function AccountNav() {
   const first = viewer.name.split(/\s+/)[0] || "Account";
   return (
     <>
+      {/* A convenience link only: /admin checks administrator rights on the server itself. */}
+      {viewer.role === "admin" ? (
+        <Link href="/admin" className="whitespace-nowrap rounded-full px-3 py-2 text-sm font-medium text-ink-soft hover:bg-parchment hover:text-ink">
+          Admin
+        </Link>
+      ) : null}
       <Link href="/library" className="whitespace-nowrap rounded-full px-3 py-2 text-sm font-medium text-ink-soft hover:bg-parchment hover:text-ink">
         My library
       </Link>

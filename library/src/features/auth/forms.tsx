@@ -86,7 +86,7 @@ function FormShell({ onSubmit, children, error, busy, submit }: { onSubmit: (dat
     await onSubmit(new FormData(e.currentTarget));
   }
   return (
-    <form onSubmit={handle} noValidate={false} className="grid gap-4" aria-busy={busy}>
+    <form onSubmit={handle} method="post" noValidate={false} className="grid gap-4" aria-busy={busy}>
       {children}
       {error ? (
         <p role="alert" className="rounded-lg border border-danger/30 bg-danger/5 px-3 py-2 text-sm text-danger" data-testid="auth-error">

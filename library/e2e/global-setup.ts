@@ -1,21 +1,60 @@
-import { rm } from "node:fs/promises";
+import { randomBytes } from "node:crypto";
+import { rm, writeFile } from "node:fs/promises";
+import path from "node:path";
 import { config } from "dotenv";
 import { Pool } from "pg";
+import { hashPassword } from "../src/server/auth/password";
+
+/** Credentials of the throwaway administrator the browser tests sign in as (gitignored). */
+export const E2E_ADMIN_FILE = "./.e2e-admin.json";
+export const E2E_BOOK_PREFIX = "E2E ";
 
 /**
  * Reset state the browser tests create in the dev database: accounts on the reserved
- * `.invalid` e2e domain, and rate-limit counters (all requests come from one address).
+ * `.invalid` e2e domain, books whose titles start with "E2E ", and rate-limit counters
+ * (all requests come from one address). Then provision a fresh e2e administrator with a
+ * random password, the same way the provisioning command does (role change inside a
+ * transaction that sets app.role_change). Refuses to run against a non-local database.
  */
 export default async function globalSetup() {
   config({ path: ".env.local", quiet: true });
   config({ quiet: true });
   const url = process.env.DATABASE_URL;
   if (!url) throw new Error("DATABASE_URL is not set");
+  if (!["localhost", "127.0.0.1", "::1"].includes(new URL(url).hostname)) throw new Error("Browser tests only run against a local database.");
   const pool = new Pool({ connectionString: url });
+  const storageDir = path.resolve(process.env.STORAGE_LOCAL_DIR ?? "./storage");
   try {
+    const { rows: keys } = await pool.query<{ key: string }>(
+      `select storage_key as key from book_files f join books b on b.id = f.book_id where b.title like $1
+       union all select cover_key from books where title like $1 and cover_key is not null`,
+      [`${E2E_BOOK_PREFIX}%`],
+    );
     await pool.query("delete from users where email like '%@e2e.invalid'");
+    await pool.query("delete from books where title like $1", [`${E2E_BOOK_PREFIX}%`]);
+    for (const { key } of keys) {
+      if (!/^[a-z0-9][a-z0-9/_.-]+$/.test(key) || key.includes("..")) continue;
+      await rm(path.join(storageDir, path.dirname(key)), { recursive: true, force: true });
+    }
     await pool.query("delete from auth_rate_limits");
     await pool.query("delete from rate_limits");
+
+    const email = "admin@e2e.invalid";
+    const password = randomBytes(18).toString("base64url");
+    const client = await pool.connect();
+    try {
+      await client.query("begin");
+      await client.query("select set_config('app.role_change', 'allowed', true)");
+      const { rows } = await client.query<{ id: string }>("insert into users (email, name, email_verified, role) values ($1, 'E2E Admin', true, 'admin') returning id", [email]);
+      await client.query("insert into auth_accounts (account_id, provider_id, user_id, password) values ($1::text, 'credential', $2::uuid, $3)", [rows[0].id, rows[0].id, await hashPassword(password)]);
+      await client.query("commit");
+    } catch (e) {
+      await client.query("rollback");
+      throw e;
+    } finally {
+      client.release();
+    }
+    await writeFile(E2E_ADMIN_FILE, JSON.stringify({ email, password }), { mode: 0o600 });
   } finally {
     await pool.end();
   }

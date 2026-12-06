@@ -14,15 +14,18 @@ import { getProgress, listBookmarks } from "@/server/reading/personal";
 
 export async function generateMetadata(props: PageProps<"/read/[slug]">): Promise<Metadata> {
   const { slug } = await props.params;
-  const found = await getBookBySlug(slug);
+  const viewer = await getCurrentUser();
+  const found = await getBookBySlug(slug, { anyStatus: viewer?.role === "admin" });
   return { title: found ? `Reading: ${found.detail.title}` : "Book not found", robots: { index: false, follow: false } };
 }
 
 export default async function ReadPage(props: PageProps<"/read/[slug]">) {
   const [{ slug }, search] = await Promise.all([props.params, props.searchParams]);
-  const found = await getBookBySlug(slug);
-  if (!found) notFound();
   const viewer = await getCurrentUser();
+  // Administrators can open drafts and archived books here to check them before publishing;
+  // everyone else only finds published books. The reading API applies the same rule.
+  const found = await getBookBySlug(slug, { anyStatus: viewer?.role === "admin" });
+  if (!found) notFound();
   const rc = await loadReadingContext(found.row.id, viewer?.id ?? null);
   if (!rc) notFound();
   const info = readerInfo(rc);

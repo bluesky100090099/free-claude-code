@@ -1,6 +1,7 @@
 import "server-only";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { isLocalDeployment } from "@/lib/local-url";
 
 export type Email = { to: string; subject: string; text: string; html?: string };
 
@@ -25,14 +26,7 @@ export function sentEmails(): Email[] {
   return globalThis.__llSentEmails;
 }
 
-export function isLocalDeployment(appUrl = process.env.APP_URL ?? ""): boolean {
-  try {
-    const host = new URL(appUrl).hostname;
-    return host === "localhost" || host === "127.0.0.1" || host === "::1";
-  } catch {
-    return false;
-  }
-}
+export { isLocalDeployment };
 
 export function emailDriver(): Driver {
   const raw = (process.env.EMAIL_DRIVER ?? "log").toLowerCase();
