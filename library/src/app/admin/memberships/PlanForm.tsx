@@ -1,5 +1,7 @@
 "use client";
 
+import { priceInputValue } from "@/lib/format";
+
 import { useState } from "react";
 import { savePlanAction } from "../actions";
 import { ActionForm, Check, Field } from "../ui";
@@ -29,7 +31,7 @@ export function PlanForm({ plan, books, defaultCurrency }: { plan?: Plan; books:
       </div>
       <Field name="description" label="Description" defaultValue={plan?.description} multiline rows={2} maxLength={1000} />
       <div className="grid gap-3 sm:grid-cols-3">
-        <Field name="price" label="Price shown to readers" defaultValue={plan ? (plan.priceCents / 100).toFixed(2) : ""} inputMode="decimal" required />
+        <Field name="price" label="Price shown to readers" defaultValue={plan ? priceInputValue(plan.priceCents, plan.currency) : ""} inputMode="decimal" required />
         <Field name="currency" label="Currency" defaultValue={plan?.currency ?? defaultCurrency ?? ""} maxLength={3} required placeholder="e.g. MAD, EUR, USD" />
         <div>
           <label htmlFor={`int-${plan?.id ?? "new"}`} className="mb-1 block text-sm font-medium">

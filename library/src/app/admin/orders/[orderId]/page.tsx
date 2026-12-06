@@ -49,6 +49,16 @@ export default async function OrderPage(props: PageProps<"/admin/orders/[orderId
             </li>
           ))}
         </ul>
+        {o.discountCents > 0 ? (
+          <p data-testid="order-discount">
+            Discount: −{formatPrice(o.discountCents, o.currency)}
+            {d.couponCode ? (
+              <>
+                {" "}with code <code>{d.couponCode}</code>
+              </>
+            ) : null}
+          </p>
+        ) : null}
         <p data-testid="order-downloads">Downloads of this book by the reader: {d.downloads}</p>
       </section>
       {o.status === "paid" ? (

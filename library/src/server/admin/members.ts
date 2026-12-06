@@ -14,7 +14,7 @@ import {
   users,
 } from "@/server/db/schema";
 import { audit } from "./audit";
-import { AdminInputError, parsePrice, parseWith, SLUG_RE, slugify } from "./errors";
+import { AdminInputError, parsePrice, parseWith, SLUG_RE, slugify, toStoredAmount } from "./errors";
 import type { Admin } from "./guard";
 
 type Ctx = { ip?: string | null };
@@ -239,6 +239,8 @@ export async function savePlan(admin: Admin, id: string | null, input: PlanInput
   const v = parseWith(planSchema, input);
   if (id && !UUID.test(id)) throw new AdminInputError("That plan doesn’t exist.");
   if (v.price <= 0) throw new AdminInputError("Please correct the highlighted fields.", { price: "A membership plan needs a price above zero." });
+  const priceCents = toStoredAmount(v.price, v.currency);
+  if (priceCents === null) throw new AdminInputError("Please correct the highlighted fields.", { price: `${v.currency} has no decimal places: enter a whole amount.` });
   const slug = v.slug || slugify(v.name);
   const [clash] = await db.select({ id: subscriptionPlans.id }).from(subscriptionPlans).where(eq(subscriptionPlans.slug, slug));
   if (clash && clash.id !== id) throw new AdminInputError("Please correct the highlighted fields.", { slug: "Another plan uses this slug." });
@@ -247,7 +249,7 @@ export async function savePlan(admin: Admin, id: string | null, input: PlanInput
     const found = await db.select({ id: books.id }).from(books).where(inArray(books.id, bookIds));
     if (found.length !== bookIds.length) throw new AdminInputError("One of the chosen books no longer exists. Reload the page and try again.");
   }
-  const values = { name: v.name, slug, description: v.description, priceCents: v.price, currency: v.currency, interval: v.interval, intervalCount: 1, scope: v.scope, includesNewReleases: v.includesNewReleases, allowsDownloads: v.allowsDownloads, active: v.active };
+  const values = { name: v.name, slug, description: v.description, priceCents, currency: v.currency, interval: v.interval, intervalCount: 1, scope: v.scope, includesNewReleases: v.includesNewReleases, allowsDownloads: v.allowsDownloads, active: v.active };
   return db.transaction(async (tx) => {
     let planId = id;
     if (id) {

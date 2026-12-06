@@ -107,7 +107,7 @@ describe.skipIf(!enabled)("purchases, memberships and downloads", async () => {
     });
 
     it("a public production deployment refuses the sandbox and unknown providers", () => {
-      const prod = { NODE_ENV: "production", APP_URL: "https://books.example.com", BETTER_AUTH_URL: "https://books.example.com", BETTER_AUTH_SECRET: "s".repeat(40), EMAIL_DRIVER: "resend", RESEND_API_KEY: "re_x", EMAIL_FROM: "a@b.c" };
+      const prod = { NODE_ENV: "production", APP_URL: "https://books.example.com", BETTER_AUTH_URL: "https://books.example.com", BETTER_AUTH_SECRET: "s".repeat(40), EMAIL_DRIVER: "resend", RESEND_API_KEY: "re_x", EMAIL_FROM: "a@b.c", STORAGE_DRIVER: "s3", S3_BUCKET: "private-books" };
       expect(productionConfigProblems(prod)).toEqual([]);
       expect(productionConfigProblems({ ...prod, PAYMENTS_PROVIDER: "sandbox" }).join(" ")).toMatch(/sandbox is for local development only/);
       expect(paymentConfigProblems({ PAYMENTS_PROVIDER: "stripe" })[0]).toMatch(/not a supported/);
@@ -161,6 +161,41 @@ describe.skipIf(!enabled)("purchases, memberships and downloads", async () => {
       // Buying it again is refused.
       await expect(checkout.startBookCheckout(ids.buyer, ids.paid, HOST)).rejects.toThrow(/already in your library/);
       await expect(checkout.simulateSandboxCheckout(ids.buyer, refOf(url), "success", HOST)).rejects.toThrow(/already finished/);
+    });
+
+    it("emails one receipt per processed event, none for rejected or duplicate events", async () => {
+      const { sentEmails } = await import("@/server/email");
+      const { emitSandboxEvent } = await import("@/server/payments/sandbox");
+      const email = `receipt-${Date.now()}@pay.invalid`;
+      const reader = await insertUser(db as never, email);
+      const mine = () => sentEmails().filter((m) => m.to === email);
+      const { url, orderId } = await checkout.startBookCheckout(reader, ids.paid, HOST);
+      await checkout.simulateSandboxCheckout(reader, refOf(url), "success", HOST);
+      expect(mine()).toHaveLength(1);
+      const [receipt] = mine();
+      expect(receipt.subject).toBe("[TEST] Your receipt: Paid Book");
+      expect(receipt.text).toContain("$9.99");
+      expect(receipt.text).toContain(orderId.slice(0, 8).toUpperCase());
+      expect(receipt.text).toContain("no real money was taken");
+      expect(receipt.html).toContain("Paid Book");
+
+      // A second "paid" event for the same order is rejected: no second receipt.
+      const paid = { type: "checkout.paid" as const, orderId, ref: refOf(url), amountCents: 999, currency: "USD" };
+      const again = signedSandboxEvent(paid);
+      expect(await (await webhook(again.body, again.signature)).json()).toMatchObject({ outcome: "rejected" });
+      // Replaying the exact same delivery is a duplicate: no email either.
+      expect(await (await webhook(again.body, again.signature)).json()).toMatchObject({ outcome: "duplicate" });
+      expect(mine()).toHaveLength(1);
+
+      await emitSandboxEvent({ type: "order.refunded", orderId, ref: refOf(url), amountCents: 999, currency: "USD" });
+      expect(mine()).toHaveLength(2);
+      expect(mine()[1].subject).toBe("[TEST] Refund confirmed: Paid Book");
+      expect(mine()[1].text).toMatch(/copies you already downloaded stay on your device/);
+
+      const join = await checkout.startMembershipCheckout(reader, ids.plan, HOST);
+      await checkout.simulateSandboxCheckout(reader, refOf(join.url), "success", HOST);
+      expect(mine()[2].subject).toBe("[TEST] Welcome to Monthly");
+      expect(mine()[2].text).toContain("$7.99");
     });
 
     it("forged, malformed, expired and replayed events change nothing", async () => {
@@ -395,6 +430,112 @@ describe.skipIf(!enabled)("purchases, memberships and downloads", async () => {
       await checkout.simulateSandboxCheckout(reader, refOf(m.url), "success", HOST);
       as(reader);
       expect((await download(ids.membersOnly, "epub")).status).toBe(200);
+    });
+  });
+  describe("discount codes", () => {
+    let admin: { id: string; email: string };
+    let adminCoupons: typeof import("@/server/admin/coupons");
+    beforeAll(async () => {
+      await db.execute(sql`truncate table coupons cascade`);
+      adminCoupons = await import("@/server/admin/coupons");
+      admin = { id: await insertUser(db as never, "coupon-admin@pay.invalid"), email: "coupon-admin@pay.invalid" };
+    });
+    const make = (over: Partial<import("@/server/admin/coupons").CouponInput>) =>
+      adminCoupons.createCoupon(admin as never, { code: "X", description: "", kind: "percent", percent: "20", amount: "", currency: "", scope: "all_books", bookIds: [], startsAt: "", endsAt: "", maxRedemptions: "", oncePerReader: true, ...over });
+
+    it("fixes the discounted total on the order; the payment must match it exactly", async () => {
+      await make({ code: "twenty-off" });
+      const reader = await insertUser(db as never, "coupon1@pay.invalid");
+      const { orderId, url } = await checkout.startBookCheckout(reader, ids.paid, HOST, new Date(), null, " twenty-off ");
+      const o = await orderRow(orderId);
+      expect(o).toMatchObject({ status: "pending", totalCents: 800, discountCents: 199, currency: "USD" });
+      expect(o.couponId).not.toBeNull();
+      // The undiscounted price is refused as a mismatch.
+      const full = signedSandboxEvent({ type: "checkout.paid", orderId, ref: refOf(url), amountCents: 999, currency: "USD" });
+      expect(await (await webhook(full.body, full.signature)).json()).toEqual({ outcome: "rejected", reason: "amount_mismatch" });
+      expect((await orderRow(orderId)).status).toBe("pending");
+      expect(await checkout.simulateSandboxCheckout(reader, refOf(url), "success", HOST)).toEqual({ outcome: "processed" });
+      expect(await orderRow(orderId)).toMatchObject({ status: "paid", totalCents: 800 });
+    });
+
+    it("refuses unknown, switched-off, used, out-of-scope and not-yet-valid codes", async () => {
+      const reader = await insertUser(db as never, "coupon2@pay.invalid");
+      await expect(checkout.startBookCheckout(reader, ids.paid, HOST, new Date(), null, "NOPE-123")).rejects.toThrow(/isn’t valid/);
+      await expect(checkout.startBookCheckout(reader, ids.paid, HOST, new Date(), null, "bad code; drop")).rejects.toThrow(/isn’t valid/);
+      const off = await make({ code: "SWITCHED-OFF" });
+      await adminCoupons.setCouponActive(admin as never, off.id, false);
+      await expect(checkout.startBookCheckout(reader, ids.paid, HOST, new Date(), null, "switched-off")).rejects.toThrow(/isn’t valid/);
+      await make({ code: "LATER", startsAt: "2999-01-01T00:00" });
+      await expect(checkout.startBookCheckout(reader, ids.paid, HOST, new Date(), null, "LATER")).rejects.toThrow(/isn’t valid yet/);
+      await make({ code: "OTHER-BOOK", scope: "selected_books", bookIds: [ids.membersOnly] });
+      await expect(checkout.startBookCheckout(reader, ids.paid, HOST, new Date(), null, "OTHER-BOOK")).rejects.toThrow(/can’t be used for this book/);
+      await make({ code: "EUR-ONLY", kind: "amount", amount: "2", currency: "EUR" });
+      await expect(checkout.startBookCheckout(reader, ids.paid, HOST, new Date(), null, "EUR-ONLY")).rejects.toThrow(/can’t be used for this book/);
+      // A refused code leaves no order behind.
+      expect(await db.select().from(s.orders).where(eq(s.orders.userId, reader))).toHaveLength(0);
+    });
+
+    it("counts open checkouts against the limit, and frees the use when a checkout is abandoned", async () => {
+      await make({ code: "ONLY-ONE", maxRedemptions: "1", oncePerReader: false });
+      const a = await insertUser(db as never, "coupon3@pay.invalid");
+      const b = await insertUser(db as never, "coupon4@pay.invalid");
+      const first = await checkout.startBookCheckout(a, ids.paid, HOST, new Date(), null, "ONLY-ONE");
+      await expect(checkout.startBookCheckout(b, ids.paid, HOST, new Date(), null, "ONLY-ONE")).rejects.toThrow(/fully used/);
+      await checkout.simulateSandboxCheckout(a, refOf(first.url), "cancel", HOST);
+      const second = await checkout.startBookCheckout(b, ids.paid, HOST, new Date(), null, "ONLY-ONE");
+      expect((await orderRow(second.orderId)).discountCents).toBe(199);
+    });
+
+    it("two simultaneous checkouts can't both take the last use", async () => {
+      await make({ code: "RACE", maxRedemptions: "1", oncePerReader: false });
+      const readers = await Promise.all([1, 2, 3, 4].map((n) => insertUser(db as never, `race${n}@pay.invalid`)));
+      const results = await Promise.allSettled(readers.map((r) => checkout.startBookCheckout(r, ids.paid, HOST, new Date(), null, "RACE")));
+      expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    });
+
+    it("once per reader; a different code (or none) replaces the open checkout instead of resuming it", async () => {
+      await make({ code: "ONCE" });
+      const reader = await insertUser(db as never, "coupon5@pay.invalid");
+      const withCode = await checkout.startBookCheckout(reader, ids.paid, HOST, new Date(), null, "ONCE");
+      expect((await checkout.startBookCheckout(reader, ids.paid, HOST, new Date(), null, "ONCE")).orderId).toBe(withCode.orderId);
+      const without = await checkout.startBookCheckout(reader, ids.paid, HOST);
+      expect(without.orderId).not.toBe(withCode.orderId);
+      expect(await orderRow(withCode.orderId)).toMatchObject({ status: "canceled" });
+      expect(await orderRow(without.orderId)).toMatchObject({ totalCents: 999, discountCents: 0, couponId: null });
+      await checkout.simulateSandboxCheckout(reader, refOf(without.url), "success", HOST);
+      // Bought already, but also: the code was given up, and a paid use blocks a second one.
+      const other = await insertUser(db as never, "coupon6@pay.invalid");
+      const used = await checkout.startBookCheckout(other, ids.paid, HOST, new Date(), null, "ONCE");
+      await checkout.simulateSandboxCheckout(other, refOf(used.url), "success", HOST);
+      await db.update(s.books).set({ priceCents: 999 }).where(eq(s.books.id, ids.paid));
+      const [extra] = await db.insert(s.books).values({ publisherId: (await db.select().from(s.publishers))[0].id, slug: "second-paid", title: "Second", description: "d", currency: "USD", status: "published", priceCents: 500 }).returning();
+      await expect(checkout.startBookCheckout(other, extra.id, HOST, new Date(), null, "ONCE")).rejects.toThrow(/already used/);
+    });
+
+    it("the database refuses any later change to an order's amounts, currency, code or reader", async () => {
+      await make({ code: "LOCKED" });
+      const reader = await insertUser(db as never, "coupon7@pay.invalid");
+      const { orderId } = await checkout.startBookCheckout(reader, ids.paid, HOST, new Date(), null, "LOCKED");
+      for (const change of [{ totalCents: 1 }, { discountCents: 0 }, { currency: "EUR" }, { couponId: null }, { userId: ids.other }]) {
+        await expect(db.update(s.orders).set(change).where(eq(s.orders.id, orderId)), JSON.stringify(change)).rejects.toThrow();
+      }
+      await expect(db.insert(s.orders).values({ userId: reader, provider: "sandbox", status: "pending", totalCents: -5, currency: "USD" })).rejects.toThrow();
+      expect(await orderRow(orderId)).toMatchObject({ totalCents: 800, discountCents: 199 });
+    });
+
+    it("validates admin input and records changes in the activity log", async () => {
+      await expect(make({ code: "x" })).rejects.toMatchObject({ fields: { code: expect.any(String) } });
+      await expect(make({ code: "TOO-MUCH", percent: "95" })).rejects.toMatchObject({ fields: { percent: expect.any(String) } });
+      await expect(make({ code: "YEN", kind: "amount", amount: "1.50", currency: "JPY" })).rejects.toMatchObject({ fields: { amount: expect.stringMatching(/no decimal/) } });
+      await expect(make({ code: "PICK", scope: "selected_books" })).rejects.toMatchObject({ fields: { bookIds: expect.any(String) } });
+      await expect(make({ code: "TWENTY-OFF" })).rejects.toMatchObject({ fields: { code: expect.stringMatching(/already exists/) } });
+      const yen = await make({ code: "YEN-OK", kind: "amount", amount: "150", currency: "jpy" });
+      const [row] = await db.select().from(s.coupons).where(eq(s.coupons.id, yen.id));
+      expect(row).toMatchObject({ amountOffCents: 150, currency: "JPY", percentOff: null });
+      const log = await db.select().from(s.adminAuditLog).where(eq(s.adminAuditLog.targetId, yen.id));
+      expect(log.map((l) => l.action)).toEqual(["coupon.created"]);
+      const list = await adminCoupons.listCoupons();
+      expect(list.find((c) => c.code === "TWENTY-OFF")).toMatchObject({ paid: 1, discountPaid: 199 });
     });
   });
 });

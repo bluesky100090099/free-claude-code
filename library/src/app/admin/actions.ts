@@ -15,7 +15,9 @@ import {
   type PreviewInput,
 } from "@/server/admin/books";
 import { deleteContributor, deleteGenre, saveContributor, saveGenre } from "@/server/admin/catalog";
+import { createCoupon, setCouponActive } from "@/server/admin/coupons";
 import { AdminInputError } from "@/server/admin/errors";
+import { clientIp } from "@/server/http/client-ip";
 import { AdminDenied, requireAdminAction, type Admin } from "@/server/admin/guard";
 import { addManualMembership, endManualMembership, grantBook, savePlan, setEntitlementRevoked } from "@/server/admin/members";
 
@@ -29,8 +31,9 @@ import { addManualMembership, endManualMembership, grantBook, savePlan, setEntit
 
 export type AdminActionState = { ok: boolean; message: string; fields?: Record<string, string>; data?: Record<string, unknown> } | null;
 
+/** The caller's address for the activity log, read the same trusted way as for rate limits. */
 async function ip() {
-  return (await headers()).get("x-forwarded-for")?.split(",")[0]?.trim() || null;
+  return clientIp(await headers());
 }
 
 async function run(fn: (admin: Admin, ctx: { ip: string | null }) => Promise<AdminActionState | void>, success: string): Promise<AdminActionState> {
@@ -281,4 +284,39 @@ export async function saveStoreSettingsAction(_prev: AdminActionState, form: For
   }, "Saved.");
   if (state?.ok) revalidatePath("/admin/settings");
   return state;
+}
+
+// ─── Discount codes ────────────────────────────────────────────────────────────────────────
+
+export async function createCouponAction(_prev: AdminActionState, form: FormData): Promise<AdminActionState> {
+  return run(async (admin, ctx) => {
+    const c = await createCoupon(
+      admin,
+      {
+        code: str(form, "code"),
+        description: str(form, "description"),
+        kind: str(form, "kind") as "percent",
+        percent: str(form, "percent"),
+        amount: str(form, "amount"),
+        currency: str(form, "currency"),
+        scope: str(form, "scope") as "all_books",
+        bookIds: form.getAll("bookId").map(String),
+        startsAt: str(form, "startsAt"),
+        endsAt: str(form, "endsAt"),
+        maxRedemptions: str(form, "maxRedemptions"),
+        oncePerReader: bool(form, "oncePerReader"),
+      },
+      ctx,
+    );
+    revalidatePath("/admin/coupons");
+    return { ok: true, message: `Discount code ${c.code} created.` };
+  }, "Discount code created.");
+}
+
+export async function setCouponActiveAction(_prev: AdminActionState, form: FormData): Promise<AdminActionState> {
+  const active = str(form, "active") === "1";
+  return run(async (admin, ctx) => {
+    await setCouponActive(admin, str(form, "couponId"), active, ctx);
+    revalidatePath("/admin/coupons");
+  }, active ? "Code switched on." : "Code switched off.");
 }

@@ -179,7 +179,9 @@ Still open:
 6. Admin: books, uploads, metadata, pricing, previews, collections, orders, subscriptions, seasons, audio, analytics.
 7. Purchases and subscription entitlements (domain + server), sandbox checkout.
 8. Real payment provider after the owner confirms which one is available.
-9. E2E tests, performance budget, security headers, deployment guide.
+9. Operations: private object storage, Docker image, health check, error alerts, backups
+   and restore drill, bot protection, receipts and discount codes (built; deployment itself
+   waits for the owner's accounts and approval).
 
 ## 9. Authentication: recommendation for Stage 5
 
@@ -561,3 +563,49 @@ machine.
 - `server/admin/launch.ts` builds the “Before taking real payments” checklist on Admin →
   Settings from the configuration and the catalogue; items only the owner can do are marked
   “You”. It is a checklist, not a launch approval.
+
+## 13. Stage 9: operations, receipts and discount codes (as built)
+
+### Storage
+`server/storage/s3.ts` implements the same `StorageDriver` interface as the local driver
+against any S3-compatible service (AWS SDK v3): keys are validated before any request,
+objects are written with server-side encryption (default AES256) and `private, no-store`,
+missing objects read as `null`, and errors are logged without credentials. `scripts/storage-copy.ts`
+moves existing files between drivers, verifying each book file's SHA-256. Tested against a
+local S3 emulator (moto); the full browser suite also passed with `STORAGE_DRIVER=s3`.
+
+### Hosting and operations
+`Dockerfile` (standalone output, non-root, health check, separate `migrate` target),
+`/api/health`, `instrumentation.ts` (production config check at start, redacted
+`onRequestError` logging and alerts through `server/observability/log.ts`), and
+`scripts/backup.sh`, `restore.sh`, `restore-drill.sh`. `server/config/production.ts` now also
+refuses non-durable storage. See OPERATIONS.md.
+
+### Bot protection and client IP
+`server/http/client-ip.ts` is the single way the visitor's address is read (rate limits,
+Better Auth, security events, admin audit). `server/security/captcha.ts` configures Better
+Auth's captcha plugin for Turnstile on three endpoints; `features/auth/captcha.tsx` renders the
+widget with explicit rendering, and the CSP allows Cloudflare's host only when configured.
+
+### Receipts
+`server/payments/notices.ts` turns a processed payment event into one email. `webhook.ts`
+calls it only when the event's outcome is `processed` (not duplicates or rejected events),
+after the response through `after()`. Delivery isn't durable, by choice (see SECURITY.md).
+
+### Discount codes
+Tables `coupons` and `coupon_books`; `orders.coupon_id` and `orders.discount_cents`
+(migration 0009). `domain/coupons.ts` holds the pure rules. `startBookCheckout` locks the
+coupon row, counts paid orders and open checkouts, writes the reduced total on the order in
+the same transaction, and only then calls the provider. Migration 0009 also extends the
+`protect_order_payment` trigger: an order's total, discount, currency, coupon and reader can
+no longer change after insert, whoever writes.
+
+### Also fixed in this stage
+- Zero-decimal currencies (e.g. JPY) were stored ×100 when entered in the admin; amounts are
+  now converted per currency, and decimals are refused for those currencies.
+- The admin activity log and security events read the visitor's IP through the trusted helper
+  instead of the first `x-forwarded-for` entry, which a client can forge.
+- Payment "return here" paths now use the same sanitiser as sign-in redirects.
+- Receipt HTML: book titles containing `$&`-style patterns could garble the email
+  (`String.replace` replacement patterns); subjects are kept on one line.
+

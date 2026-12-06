@@ -28,7 +28,8 @@ describe.skipIf(!enabled)("launch checklist", async () => {
     expect(byId(items, "admin-mfa").status).toBe("todo");
     expect(byId(items, "deployment").status).toBe("todo");
     expect(byId(items, "live").status).toBe("todo");
-    for (const id of ["merchant", "legal", "tax", "prices"]) expect(byId(items, id).status).toBe("manual");
+    for (const id of ["merchant", "legal", "tax", "prices", "backups", "uptime", "waf"]) expect(byId(items, id).status).toBe("manual");
+    for (const id of ["storage", "alerts", "captcha", "client-ip"]) expect(byId(items, id).status).toBe("todo");
     // Never "ready": manual items stay manual whatever the configuration.
     expect(items.every((i) => i.status === "done")).toBe(false);
   });
@@ -47,5 +48,22 @@ describe.skipIf(!enabled)("launch checklist", async () => {
     expect(byId(items, "currency-support").status).toBe("done");
     expect(byId(items, "paddle-currency").status).toBe("manual");
     expect(byId(items, "live").status).toBe("todo");
+  });
+
+  it("operations items turn done only from real settings; backups, uptime and WAF stay manual", async () => {
+    const items = await launchChecklist({
+      APP_URL: "http://localhost:3000",
+      STORAGE_DRIVER: "s3",
+      S3_BUCKET: "private-books",
+      ERROR_ALERT_WEBHOOK_URL: "https://hooks.example/abc",
+      TURNSTILE_SITE_KEY: "s",
+      TURNSTILE_SECRET_KEY: "k",
+      CLIENT_IP_HEADER: "cf-connecting-ip",
+    });
+    for (const id of ["storage", "alerts", "captcha", "client-ip"]) expect(byId(items, id).status, id).toBe("done");
+    for (const id of ["backups", "uptime", "waf"]) expect(byId(items, id).status).toBe("manual");
+    expect(byId(items, "alerts").detail).not.toContain("hooks.example");
+    expect(byId(items, "alerts").status).toBe("done");
+    expect(byId((await launchChecklist({ ERROR_ALERT_WEBHOOK_URL: "http://insecure" })), "alerts").status).toBe("todo");
   });
 });

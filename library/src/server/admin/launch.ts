@@ -72,6 +72,42 @@ export async function launchChecklist(env: Env = process.env): Promise<LaunchIte
     detail: !publicUrl ? "APP_URL is local: the site isn't deployed (deploying needs your approval)." : prodProblems.length ? prodProblems.join(" ") : "HTTPS URLs, email and secrets are set.",
   });
 
+  // Operations: what the software can see is checked; what lives at a provider is manual.
+  const s3 = (env.STORAGE_DRIVER ?? "local") === "s3";
+  items.push({
+    id: "storage",
+    label: "Book files kept in durable private storage",
+    status: s3 && env.S3_BUCKET ? "done" : "todo",
+    detail: s3 && env.S3_BUCKET
+      ? `S3-compatible bucket "${env.S3_BUCKET}" is configured. Confirm in the provider's console that public access is blocked and versioning is on.`
+      : "Book files are on this server's disk. Create a private S3-compatible bucket, set STORAGE_DRIVER=s3 and copy the files with npm run storage:copy (docs/OPERATIONS.md).",
+  });
+  items.push({
+    id: "alerts",
+    label: "Error alerts reach a person",
+    status: env.ERROR_ALERT_WEBHOOK_URL?.startsWith("https://") ? "done" : "todo",
+    detail: env.ERROR_ALERT_WEBHOOK_URL ? "Server errors are posted to the alert webhook (at most once a minute per kind)." : "Set ERROR_ALERT_WEBHOOK_URL to a chat or incident webhook you watch.",
+  });
+  items.push({
+    id: "captcha",
+    label: "Human check on sign-up, sign-in and password reset",
+    status: env.TURNSTILE_SITE_KEY && env.TURNSTILE_SECRET_KEY ? "done" : "todo",
+    detail: env.TURNSTILE_SITE_KEY && env.TURNSTILE_SECRET_KEY ? "Cloudflare Turnstile keys are set." : "Create a Turnstile widget for your domain and set TURNSTILE_SITE_KEY and TURNSTILE_SECRET_KEY. Rate limits apply either way.",
+  });
+  items.push({
+    id: "client-ip",
+    label: "Visitor addresses read from your proxy",
+    status: env.CLIENT_IP_HEADER || env.TRUSTED_PROXIES ? "done" : "todo",
+    detail: env.CLIENT_IP_HEADER || env.TRUSTED_PROXIES ? "CLIENT_IP_HEADER / TRUSTED_PROXIES are set: rate limits count real visitors." : "Behind Cloudflare set CLIENT_IP_HEADER=cf-connecting-ip; behind another proxy set TRUSTED_PROXIES. Otherwise rate limits may group visitors together.",
+  });
+  for (const [id, label, detail] of [
+    ["backups", "Backups scheduled and a restore tested", "Schedule scripts/backup.sh (or your host's managed backups) to storage off this server, and run scripts/restore-drill.sh once. The software can't see your schedule."],
+    ["uptime", "Uptime monitor on /api/health", "Point an external uptime monitor at https://<your domain>/api/health; it answers 200 when the site and database are up."],
+    ["waf", "Firewall and DDoS protection in front of the site", "Put the domain behind a CDN/WAF (for example Cloudflare) with its managed rules and rate limiting on /api/auth and /api/payments. This is set up in the provider's dashboard."],
+  ] as const) {
+    items.push({ id, label, status: "manual", detail });
+  }
+
   items.push({
     id: "live",
     label: "Live payments approved by the owner",

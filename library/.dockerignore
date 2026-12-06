@@ -1,0 +1,15 @@
+node_modules
+.next
+.git
+.env*
+!.env.example
+storage
+.test-storage
+.test-emails
+.e2e-emails
+.e2e-admin.json
+test-results
+playwright-report
+coverage
+*.tsbuildinfo
+*.pem

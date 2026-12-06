@@ -102,8 +102,12 @@ must have all its keys; `PAYMENTS_MODE=live` additionally needs `PAYMENTS_LIVE_A
 which only the owner sets, after the steps in docs/PAYMENTS-SETUP.md. Without it, real
 providers stay on their sandbox APIs. Admin → Settings shows a "Before taking real payments"
 checklist; passing it does not by itself mean the site is ready to launch.
+Production also checks storage (a private S3-compatible bucket, or a local disk you confirm is
+persistent and backed up; never local disk on Vercel), the Turnstile keys if set, and that the
+alert webhook is https. Hosting, the Docker image, backups and restore, monitoring and
+WAF/DDoS protection are described in **docs/OPERATIONS.md**.
 
-## What works today (Stages 1–8)
+## What works today (Stages 1–9)
 
 - **Homepage**: interactive 3D reading room (React Three Fiber) with featured books you can click,
   plus featured books, new releases, collections, popular books and search.
@@ -182,11 +186,36 @@ checklist; passing it does not by itself mean the site is ready to launch.
 - **Security headers**: per-request nonce Content-Security-Policy, HSTS in production,
   frame-ancestors none, no `x-powered-by`.
 
+- **Stage 9, operations** (prepared and tested locally; nothing deployed): private
+  S3-compatible storage with a copy tool (`npm run storage:copy`), a production Docker image
+  and migration job, `/api/health`, redacted JSON error logs with optional webhook alerts,
+  backup, restore and restore-drill scripts, Cloudflare Turnstile on sign-up, sign-in and
+  password reset, optional breached-password refusal, and trusted client-IP handling for
+  rate limits.
+- **Receipts**: emails for a purchase, a refund, and membership start, renewal, failed
+  payment, scheduled cancellation and end. Each is sent once, after the verified payment
+  event, and marked "[TEST]" for test payments.
+- **Discount codes** (Admin → Discount codes): a percentage or a fixed amount off single-book
+  purchases. Codes can cover all books or chosen ones, with dates, a total use limit and
+  "once per reader". The reduced total is fixed on the order and must match the payment
+  exactly. Memberships aren't discounted here: a recurring discount has to be set up in the
+  payment provider.
+
 ## Not built yet
 
-Live payments (need the owner's merchant verification and approval), S3/object storage,
-hosting and deployment (Stage 9), email receipts/invoices, coupons, tax handling beyond what
-Paddle does as merchant of record.
+Live payments (need the owner's merchant verification and approval), the actual deployment
+(needs the owner's hosting account and approval), invoices with tax details beyond what
+Paddle does as merchant of record, retrying receipt emails if the email service is down, and
+membership discounts.
+
+## Scripts
+
+| Command | What it does |
+| --- | --- |
+| `npm run storage:copy -- --from=local --to=s3 [--dry-run]` | Copy private files between storage drivers, verifying checksums |
+| `scripts/backup.sh` | Database dump (+ local files), checksums, optional GPG encryption, retention |
+| `scripts/restore.sh <dir> --target=<url> --yes` | Verify and restore a backup into a database |
+| `scripts/restore-drill.sh` | Back up, restore into a throwaway database, compare, clean up |
 
 ## Sample content
 

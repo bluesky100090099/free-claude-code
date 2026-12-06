@@ -12,6 +12,7 @@ export function ActionButton({
   className = "btn btn-primary",
   testId,
   choices,
+  couponField = false,
 }: {
   action: (state: CheckoutState, form: FormData) => Promise<CheckoutState>;
   fields: Record<string, string>;
@@ -21,6 +22,8 @@ export function ActionButton({
   testId?: string;
   /** Payment options; a choice is shown when there is more than one. */
   choices?: { id: string; label: string; methods: string }[];
+  /** Offer an optional discount-code box (checked on the server at checkout). */
+  couponField?: boolean;
 }) {
   const [state, formAction, pending] = useActionState(action, null);
   return (
@@ -43,6 +46,22 @@ export function ActionButton({
         </fieldset>
       ) : choices?.length === 1 ? (
         <input type="hidden" name="provider" value={choices[0].id} />
+      ) : null}
+      {couponField ? (
+        <details className="mb-3 text-sm" data-testid="coupon">
+          <summary className="cursor-pointer text-muted">Have a discount code?</summary>
+          <label className="mt-2 block">
+            <span className="sr-only">Discount code</span>
+            <input
+              name="coupon"
+              autoComplete="off"
+              spellCheck={false}
+              maxLength={32}
+              placeholder="Discount code"
+              className="field uppercase"
+            />
+          </label>
+        </details>
       ) : null}
       <button type="submit" className={className} disabled={pending} aria-busy={pending}>
         {pending ? pendingLabel : label}

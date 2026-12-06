@@ -3,13 +3,15 @@ import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { APIError, createAuthMiddleware, getSessionFromCtx } from "better-auth/api";
 import { nextCookies } from "better-auth/next-js";
-import { twoFactor } from "better-auth/plugins";
+import { captcha, haveIBeenPwned, twoFactor } from "better-auth/plugins";
 import { passkey } from "@better-auth/passkey";
 import { db } from "@/server/db/client";
 import * as schema from "@/server/db/schema";
 import { isLocalDeployment, sendEmail } from "@/server/email";
 import { existingAccountMessage, passwordChangedMessage, resetPasswordMessage, verifyEmailMessage } from "@/server/email/templates";
 import { recordSecurityEvent, type SecurityEventType } from "@/server/security/events";
+import { clientIp, clientIpSettings } from "@/server/http/client-ip";
+import { CAPTCHA_ENDPOINTS, turnstileConfig } from "@/server/security/captcha";
 import { hashPassword, PASSWORD_MAX, PASSWORD_MIN, verifyPassword } from "./password";
 
 const appUrl = process.env.BETTER_AUTH_URL || process.env.APP_URL || "http://localhost:3000";
@@ -57,6 +59,21 @@ const rpID = new URL(appUrl).hostname;
  * Sessions are stored in Postgres and checked on every request (no cookie cache), so
  * signing out or revoking a session takes effect immediately.
  */
+/** Cloudflare Turnstile on sign-up, sign-in and reset requests, when configured. */
+function captchaPlugin() {
+  const t = turnstileConfig();
+  if (!t) return [];
+  return [
+    captcha({
+      provider: "cloudflare-turnstile",
+      secretKey: t.secretKey,
+      endpoints: CAPTCHA_ENDPOINTS,
+      allowedHostnames: t.hostnames,
+      ...(t.verifyUrl ? { siteVerifyURLOverride: t.verifyUrl } : {}),
+    }),
+  ];
+}
+
 export const auth = betterAuth({
   appName: "Lantern & Leaf",
   baseURL: appUrl,
@@ -148,7 +165,7 @@ export const auth = betterAuth({
     database: { generateId: "uuid" },
     useSecureCookies: secureCookies,
     cookiePrefix: "ll",
-    ipAddress: { ipAddressHeaders: ["x-forwarded-for"] },
+    ipAddress: { ipAddressHeaders: [clientIpSettings().header], ...(clientIpSettings().trustedProxies.length ? { trustedProxies: clientIpSettings().trustedProxies } : {}) },
     // Explicit so the same CSRF/origin checks run in tests as in production (Better Auth
     // otherwise skips them under NODE_ENV=test).
     disableOriginCheck: false,
@@ -200,10 +217,16 @@ export const auth = betterAuth({
       const userId = ctx.context.newSession?.user.id ?? ctx.context.session?.user.id;
       if (!userId) return;
       const type = typeof rule === "function" ? rule(hadSession) : rule;
-      await recordSecurityEvent(userId, type, { ip: ctx.request?.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? null, userAgent: ctx.request?.headers.get("user-agent") ?? null });
+      await recordSecurityEvent(userId, type, { ip: ctx.request ? clientIp(ctx.request.headers) : null, userAgent: ctx.request?.headers.get("user-agent") ?? null });
     }),
   },
   plugins: [
+    ...captchaPlugin(),
+    // Opt-in: refuse passwords found in known breaches. Only the first 5 characters of the
+    // password's SHA-1 hash are sent to the Have I Been Pwned range API (k-anonymity).
+    ...((process.env.PASSWORD_BREACH_CHECK ?? "").toLowerCase() === "true"
+      ? [haveIBeenPwned({ customPasswordCompromisedMessage: "This password has appeared in a data breach. Please choose a different one." })]
+      : []),
     twoFactor({
       issuer: "Lantern & Leaf",
       twoFactorTable: "twoFactors",

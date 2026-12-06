@@ -139,6 +139,8 @@ describe.skipIf(!enabled)("admin dashboard", async () => {
         ["savePlanAction", form({ name: "Free for me", price: "0.01", currency: "USD", interval: "month", scope: "all_eligible" })],
         ["refundOrderAction", form({ orderId: crypto.randomUUID(), confirm: "refund" })],
         ["saveStoreSettingsAction", form({ defaultCurrency: "EUR" })],
+        ["createCouponAction", form({ code: "SNEAKY-100", kind: "percent", percent: "90", scope: "all_books" })],
+        ["setCouponActiveAction", form({ couponId: crypto.randomUUID(), active: "1" })],
       ];
       const exported = Object.keys(actions).filter((k) => typeof (actions as Record<string, unknown>)[k] === "function");
       expect(exported.sort()).toEqual(calls.map(([n]) => n).sort());
@@ -153,6 +155,7 @@ describe.skipIf(!enabled)("admin dashboard", async () => {
       expect(await db.select().from(s.contributors)).toHaveLength(0);
       expect(await db.select().from(s.entitlements)).toHaveLength(0);
       expect(await db.select().from(s.subscriptionPlans)).toHaveLength(0);
+      expect(await db.select().from(s.coupons).where(eq(s.coupons.code, "SNEAKY-100"))).toHaveLength(0);
     });
 
     it("admin API routes answer 401 signed out, 404 to readers and 403 to cross-site requests", async () => {

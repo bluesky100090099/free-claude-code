@@ -138,4 +138,41 @@ test.describe("sandbox commerce", () => {
     expect(forged.status()).toBe(400);
     expect((await request.post("/api/payments/webhook/stripe", { data: {} })).status()).toBe(404);
   });
+  test("an admin creates a discount code; the reader pays the reduced price", async ({ page, browser }) => {
+    const code = `E2E${Date.now().toString(36).toUpperCase()}`;
+    const admin = await (await browser.newContext()).newPage();
+    await signInAdmin(admin, "/admin/coupons");
+    await admin.goto("/admin/coupons");
+    const form = admin.getByTestId("new-coupon");
+    await form.getByLabel("Code").fill(code);
+    await form.getByLabel("Percent off").fill("25");
+    await form.getByRole("button", { name: "Create code" }).click();
+    await expect(form.getByRole("status")).toContainText(`${code} created`);
+    await admin.reload();
+    await expect(admin.getByTestId(`coupon-${code}`)).toContainText("25% off");
+
+    await signUpReader(page, "coupon");
+    await page.goto(`/books/${BOOK}`);
+    const buy = page.getByTestId("buy-form");
+    await buy.getByText("Have a discount code?").click();
+    await buy.getByPlaceholder("Discount code").fill("not-a-real-code");
+    await buy.getByRole("button", { name: "Buy the ebook" }).click();
+    await expect(buy.getByRole("alert")).toHaveText("That discount code isn’t valid.");
+    await buy.getByPlaceholder("Discount code").fill(code.toLowerCase());
+    await buy.getByRole("button", { name: "Buy the ebook" }).click();
+    await expectSandboxPage(page);
+    await expect(page.getByTestId("sandbox-amount")).toHaveText("$9.75");
+    await page.getByRole("button", { name: "Simulate successful payment" }).click();
+    await expect(page.getByTestId("checkout-status")).toHaveText("Payment confirmed");
+    await page.goto("/account/purchases");
+    await expect(page.getByTestId("purchase-history")).toContainText("discount $3.24");
+
+    // Switching the code off stops further use; the admin sees the paid use.
+    await admin.reload();
+    await expect(admin.getByTestId(`coupon-${code}`)).toContainText("1 paid");
+    admin.once("dialog", (d) => d.accept());
+    await admin.getByTestId(`coupon-toggle-${code}`).getByRole("button", { name: "Switch off" }).click();
+    await expect(admin.getByTestId(`coupon-toggle-${code}`).getByRole("status")).toHaveText("Code switched off.");
+    await admin.close();
+  });
 });

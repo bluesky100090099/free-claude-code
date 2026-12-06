@@ -49,3 +49,4 @@ next-env.d.ts
 /.e2e-emails/
 /.e2e-admin.json
 /.test-emails/
+/backups/

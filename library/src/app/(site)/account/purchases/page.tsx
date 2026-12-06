@@ -32,6 +32,7 @@ export default async function PurchasesPage() {
                   <p className="text-sm text-muted">
                     {formatDate(o.paidAt ?? o.createdAt)} · {ORDER_STATUS[o.status] ?? o.status}
                     {o.refundedAt ? ` on ${formatDate(o.refundedAt)}` : ""}
+                    {o.discountCents > 0 ? ` · discount ${formatPrice(o.discountCents, o.currency)}` : ""}
                     {o.provider === "sandbox" ? " · test order, no real payment" : ""}
                   </p>
                 </div>

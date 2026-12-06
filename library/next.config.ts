@@ -18,6 +18,8 @@ const nextConfig: NextConfig = {
   // classic dynamic rendering model instead of Cache Components.
   cacheComponents: false,
   poweredByHeader: false,
+  // Container builds (Dockerfile) set NEXT_OUTPUT=standalone to get a self-contained server.
+  ...(process.env.NEXT_OUTPUT === "standalone" ? { output: "standalone" as const } : {}),
   serverExternalPackages: ["@node-rs/argon2", "pg"],
   turbopack: {
     rules: {

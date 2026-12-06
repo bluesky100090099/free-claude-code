@@ -1,3 +1,4 @@
+import { ZERO_DECIMAL } from "@/lib/format";
 import type { PaymentEnvelope } from "./events";
 
 export type CheckoutSession = { providerRef: string; url: string };
@@ -39,7 +40,7 @@ export interface PaymentProvider {
 }
 
 /** Currencies with no minor unit (amounts are whole units). */
-export const ZERO_DECIMAL = new Set(["JPY", "HUF", "TWD", "KRW", "VND", "CLP", "ISK", "UGX", "XAF", "XOF"]);
+export { ZERO_DECIMAL };
 
 /** Minor units (cents) → the decimal string APIs like PayPal expect. */
 export function toDecimal(minor: number, currency: string): string {

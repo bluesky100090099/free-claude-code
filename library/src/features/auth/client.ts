@@ -38,6 +38,11 @@ export function authErrorMessage(error: AuthError, fallback = "Something went wr
       return "Administrators must keep two-step verification turned on.";
     case "RECENT_SIGN_IN_REQUIRED":
       return "For your security, sign out and sign in again before adding a passkey.";
+    case "PASSWORD_COMPROMISED":
+      return "This password has appeared in a data breach. Please choose a different one.";
+    case "MISSING_RESPONSE":
+    case "VERIFICATION_FAILED":
+      return "Please complete the human check above and try again.";
     case "INVALID_TOKEN":
       return "This link is invalid or has expired. Please request a new one.";
     default:

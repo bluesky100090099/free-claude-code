@@ -40,7 +40,9 @@ async function attempt<T>(fn: () => Promise<T>): Promise<{ ok: true; value: T } 
 export async function buyBookAction(_: CheckoutState, form: FormData): Promise<CheckoutState> {
   const back = safeReturnPath(form.get("back"));
   const viewer = await signedIn(back);
-  const r = await attempt(async () => startBookCheckout(viewer.id, String(form.get("bookId") ?? ""), await requestHost(), new Date(), providerField(form)));
+  const coupon = form.get("coupon");
+  const code = typeof coupon === "string" ? coupon.slice(0, 64) : null;
+  const r = await attempt(async () => startBookCheckout(viewer.id, String(form.get("bookId") ?? ""), await requestHost(), new Date(), providerField(form), code));
   if (!r.ok) return r.state;
   redirect(r.value.url);
 }

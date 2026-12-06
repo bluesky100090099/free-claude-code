@@ -248,6 +248,7 @@ describe.skipIf(!enabled)("Paddle and PayPal (sandbox APIs, mocked)", async () =
       expect(logged).not.toContain("test_dummy_key");
       errors.mockRestore();
       expect((await db.select().from(s.orders).where(eq(s.orders.userId, ids.reader))).some((o) => o.totalCents === 900)).toBe(false);
+      expect(await db.select().from(s.orderItems).where(eq(s.orderItems.bookId, ids.eurBook))).toHaveLength(0);
     });
   });
 

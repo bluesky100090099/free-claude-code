@@ -1,7 +1,7 @@
 import "server-only";
 import { and, count, desc, eq, gte, inArray, or, sql, type SQL } from "drizzle-orm";
 import { db } from "@/server/db/client";
-import { books, downloads, orderItems, orders, paymentEvents, subscriptionPlans, subscriptions, users } from "@/server/db/schema";
+import { books, downloads, orderItems, orders, paymentEvents, subscriptionPlans, subscriptions, users, coupons } from "@/server/db/schema";
 import { enabledProvider } from "@/server/payments/registry";
 import { audit } from "./audit";
 import { AdminInputError } from "./errors";
@@ -60,7 +60,8 @@ export async function orderDetail(orderId: string) {
       ? db.select({ n: count() }).from(downloads).where(and(eq(downloads.userId, o.order.userId), inArray(downloads.bookId, items.map((i) => i.bookId))))
       : Promise.resolve([{ n: 0 }]),
   ]);
-  return { ...o, items, events, downloads: dl.n };
+  const [coupon] = o.order.couponId ? await db.select({ code: coupons.code }).from(coupons).where(eq(coupons.id, o.order.couponId)) : [];
+  return { ...o, items, events, downloads: dl.n, couponCode: coupon?.code ?? null };
 }
 
 /**

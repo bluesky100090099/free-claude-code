@@ -1,3 +1,4 @@
+import { ZERO_DECIMAL } from "@/lib/format";
 import type { z } from "zod";
 
 /**
@@ -42,6 +43,16 @@ export function slugify(text: string): string {
     .replace(/^-+|-+$/g, "")
     .slice(0, 100)
     .replace(/-+$/g, "");
+}
+
+/**
+ * Converts parsePrice's hundredths into the currency's stored unit: hundredths for most
+ * currencies, whole units for zero-decimal ones (JPY "1500" → 1500, not 150000).
+ * Returns null when a zero-decimal currency was given decimals.
+ */
+export function toStoredAmount(hundredths: number, currency: string): number | null {
+  if (!ZERO_DECIMAL.has(currency.toUpperCase())) return hundredths;
+  return hundredths % 100 === 0 ? hundredths / 100 : null;
 }
 
 /** "4.99" → 499. Rejects negatives, more than two decimals and absurd amounts. */

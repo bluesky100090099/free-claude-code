@@ -1,9 +1,10 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
-import { and, desc, eq, inArray, isNull, lt, or, sql } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import { isSubscriptionLive } from "@/domain/entitlements";
 import { db } from "@/server/db/client";
-import { books, entitlements, orderItems, orders, subscriptionPlans, subscriptions } from "@/server/db/schema";
+import { applyCoupon, COUPON_CODE, couponMessage, normaliseCode, type CouponRule } from "@/domain/coupons";
+import { books, couponBooks, coupons, entitlements, orderItems, orders, subscriptionPlans, subscriptions } from "@/server/db/schema";
 import { rateLimit } from "@/server/rate-limit";
 import { enabledProvider, providerFor } from "./registry";
 import { supportsCurrency, type PaymentProvider } from "./provider";
@@ -49,48 +50,102 @@ export async function ownsBook(userId: string, bookId: string): Promise<boolean>
   return Boolean(row);
 }
 
-/** Start (or resume) buying one book. Returns where to send the reader. */
-export async function startBookCheckout(userId: string, bookId: string, host: string | null, now = new Date(), providerId?: string | null): Promise<{ url: string; orderId: string }> {
+/** Start (or resume) buying one book, optionally with a discount code. Returns where to send the reader. */
+export async function startBookCheckout(
+  userId: string,
+  bookId: string,
+  host: string | null,
+  now = new Date(),
+  providerId?: string | null,
+  couponCode?: string | null,
+): Promise<{ url: string; orderId: string }> {
   const [book] = await db.select().from(books).where(eq(books.id, bookId));
   if (!book || book.status !== "published") throw new CheckoutError("This book isn’t available.");
   const provider = requireProvider(host, providerId, "oneTime", book.currency);
   if (!book.purchasable) throw new CheckoutError("This book isn’t sold individually.");
   if (book.priceCents === 0) throw new CheckoutError("This book is free: you can read it without buying it.");
   if (await ownsBook(userId, bookId)) throw new CheckoutError("This book is already in your library.");
+  // The limit also bounds how fast anyone can guess discount codes.
   await limit(userId);
   await expireStaleCheckouts(now);
+  const code = couponCode ? normaliseCode(couponCode) : "";
+  const coupon = code ? await findCoupon(code) : null;
 
-  // A second click resumes the reader's open checkout for the same book.
+  // A second click resumes the reader's open checkout for the same book (and the same code).
   const [open] = await db
-    .select({ id: orders.id, ref: orders.providerRef })
+    .select({ id: orders.id, ref: orders.providerRef, couponId: orders.couponId })
     .from(orders)
     .innerJoin(orderItems, eq(orderItems.orderId, orders.id))
     .where(and(eq(orders.userId, userId), eq(orders.status, "pending"), eq(orders.provider, provider.id), eq(orderItems.bookId, bookId)))
     .orderBy(desc(orders.createdAt))
     .limit(1);
-  if (open?.ref) {
-    const resume = provider.resumeUrl(open.ref);
+  if (open) {
+    const resume = open.ref && open.couponId === (coupon?.id ?? null) ? provider.resumeUrl(open.ref) : null;
     if (resume) return { url: resume, orderId: open.id };
-    // This provider's checkout links can't be reopened: close the old attempt and start again.
+    // Different code, or a checkout link that can't be reopened: close the old attempt.
     await db.update(orders).set({ status: "canceled", updatedAt: now }).where(and(eq(orders.id, open.id), eq(orders.status, "pending")));
   }
 
+  // Reserve the order (and the code's use) first, under a lock on the coupon row, so two
+  // simultaneous checkouts can't both take the last use. The provider is called afterwards.
   const orderId = randomUUID();
-  const session = await provider.createBookCheckout({ orderId, amountCents: book.priceCents, currency: book.currency, title: book.title });
-  await db.transaction(async (tx) => {
+  const { totalCents, discountCents } = await db.transaction(async (tx) => {
+    let discount = 0;
+    if (coupon) {
+      await tx.select({ id: coupons.id }).from(coupons).where(eq(coupons.id, coupon.id)).for("update");
+      const usage = await couponUsage(tx, coupon.id, userId, now);
+      const result = applyCoupon(coupon, { id: book.id, priceCents: book.priceCents, currency: book.currency }, usage, now);
+      if (!result.ok) throw new CheckoutError(couponMessage(result.reason));
+      discount = result.discountCents;
+    }
+    const total = book.priceCents - discount;
     await tx.insert(orders).values({
       id: orderId,
       userId,
       status: "pending",
       provider: provider.id,
-      providerRef: session.providerRef,
-      totalCents: book.priceCents,
+      totalCents: total,
       currency: book.currency,
+      couponId: coupon?.id ?? null,
+      discountCents: discount,
       expiresAt: new Date(now.getTime() + CHECKOUT_TTL_MS),
     });
     await tx.insert(orderItems).values({ orderId, bookId, priceCents: book.priceCents, currency: book.currency });
+    return { totalCents: total, discountCents: discount };
   });
+
+  let session: Awaited<ReturnType<PaymentProvider["createBookCheckout"]>>;
+  try {
+    session = await provider.createBookCheckout({ orderId, amountCents: totalCents, currency: book.currency, title: discountCents ? `${book.title} (discount applied)` : book.title });
+  } catch (e) {
+    // The provider never opened a checkout: remove the reservation (and with it the code's use),
+    // so a failed attempt leaves no order behind.
+    await db.delete(orders).where(and(eq(orders.id, orderId), eq(orders.status, "pending"), isNull(orders.providerRef)));
+    throw e;
+  }
+  await db.update(orders).set({ providerRef: session.providerRef, updatedAt: new Date() }).where(eq(orders.id, orderId));
   return { url: session.url, orderId };
+}
+
+type CouponRow = CouponRule & { id: string };
+
+/** An active-or-not coupon by code; unknown codes get the same message as invalid ones. */
+async function findCoupon(code: string): Promise<CouponRow> {
+  if (!COUPON_CODE.test(code)) throw new CheckoutError(couponMessage("unknown"));
+  const [c] = await db.select().from(coupons).where(eq(coupons.code, code));
+  if (!c || !c.active) throw new CheckoutError(couponMessage("unknown"));
+  const bookIds = c.scope === "selected_books" ? (await db.select({ id: couponBooks.bookId }).from(couponBooks).where(eq(couponBooks.couponId, c.id))).map((r) => r.id) : [];
+  return { ...c, bookIds };
+}
+
+/** Uses that count against a code: paid orders and checkouts still open. Refunded or abandoned ones don't. */
+async function couponUsage(tx: Pick<typeof db, "select">, couponId: string, userId: string, now: Date) {
+  const counted = and(eq(orders.couponId, couponId), or(eq(orders.status, "paid"), and(eq(orders.status, "pending"), gt(orders.expiresAt, now))));
+  const [row] = await tx
+    .select({ total: sql<number>`count(*)::int`, byReader: sql<number>`(count(*) filter (where ${orders.userId} = ${userId}))::int` })
+    .from(orders)
+    .where(counted);
+  return { total: row?.total ?? 0, byReader: row?.byReader ?? 0 };
 }
 
 /** The reader's memberships, in the shape the access rules use. */
@@ -259,7 +314,7 @@ export async function checkoutStatus(userId: string, q: { order?: string; member
 /** Purchase history for the account page. */
 export async function purchaseHistory(userId: string) {
   return db
-    .select({ id: orders.id, status: orders.status, provider: orders.provider, totalCents: orders.totalCents, currency: orders.currency, createdAt: orders.createdAt, paidAt: orders.paidAt, refundedAt: orders.refundedAt, title: books.title, slug: books.slug })
+    .select({ id: orders.id, status: orders.status, provider: orders.provider, totalCents: orders.totalCents, discountCents: orders.discountCents, currency: orders.currency, createdAt: orders.createdAt, paidAt: orders.paidAt, refundedAt: orders.refundedAt, title: books.title, slug: books.slug })
     .from(orders)
     .innerJoin(orderItems, eq(orderItems.orderId, orders.id))
     .innerJoin(books, eq(books.id, orderItems.bookId))

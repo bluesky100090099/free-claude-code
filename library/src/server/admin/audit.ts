@@ -2,13 +2,14 @@ import "server-only";
 import { desc, sql } from "drizzle-orm";
 import { db } from "@/server/db/client";
 import { adminAuditLog } from "@/server/db/schema";
+import { clientIp } from "@/server/http/client-ip";
 import type { Admin } from "./guard";
 
 type Tx = Pick<typeof db, "insert">;
 
 export type AuditEntry = {
   action: string;
-  targetType: "book" | "book_file" | "cover" | "contributor" | "genre" | "user" | "entitlement" | "subscription" | "plan" | "order" | "settings" | "security";
+  targetType: "book" | "book_file" | "cover" | "contributor" | "genre" | "user" | "entitlement" | "subscription" | "plan" | "order" | "settings" | "security" | "coupon";
   targetId?: string | null;
   summary: string;
   details?: Record<string, unknown>;
@@ -28,8 +29,9 @@ export async function audit(actor: Pick<Admin, "id" | "email">, entry: AuditEntr
   });
 }
 
+/** The caller's address for the activity log, read the same trusted way as for rate limits. */
 export function requestIp(req: Request): string | null {
-  return req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || null;
+  return clientIp(req.headers);
 }
 
 export async function recentAudit(opts: { limit?: number; offset?: number; targetType?: string; targetId?: string } = {}) {

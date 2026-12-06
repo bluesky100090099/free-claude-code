@@ -36,6 +36,7 @@ export const orderStatus = pgEnum("order_status", [
   "canceled",
   "refunded",
 ]);
+export const couponScope = pgEnum("coupon_scope", ["all_books", "selected_books"]);
 export const entitlementSource = pgEnum("entitlement_source", ["purchase", "grant"]);
 export const subscriptionStatus = pgEnum("subscription_status", [
   "incomplete",
@@ -415,6 +416,52 @@ export const collectionBooks = pgTable(
 
 /* ------------------------------------------------------------------ commerce */
 
+/**
+ * Discount codes for single-book purchases. Either a percentage (1–90) or a fixed amount in
+ * one currency. The discount is fixed on the order at checkout; the payment webhook must then
+ * match the reduced total exactly. Codes are stored upper-case.
+ */
+export const coupons = pgTable(
+  "coupons",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    code: text("code").notNull(),
+    description: text("description").notNull().default(""),
+    percentOff: integer("percent_off"),
+    amountOffCents: integer("amount_off_cents"),
+    /** Required with amountOffCents: the code only applies to books priced in this currency. */
+    currency: text("currency"),
+    scope: couponScope("scope").notNull().default("all_books"),
+    startsAt: timestamp("starts_at", { withTimezone: true }),
+    endsAt: timestamp("ends_at", { withTimezone: true }),
+    /** Paid orders plus open checkouts; null = unlimited. */
+    maxRedemptions: integer("max_redemptions"),
+    oncePerReader: boolean("once_per_reader").notNull().default(true),
+    active: boolean("active").notNull().default(true),
+    ...timestamps,
+  },
+  (t) => [
+    uniqueIndex("coupons_code_idx").on(t.code),
+    check("coupons_one_kind", sql`(${t.percentOff} is null) <> (${t.amountOffCents} is null)`),
+    check("coupons_percent_range", sql`${t.percentOff} is null or ${t.percentOff} between 1 and 90`),
+    check("coupons_amount_positive", sql`${t.amountOffCents} is null or (${t.amountOffCents} > 0 and ${t.currency} is not null)`),
+    check("coupons_code_format", sql`${t.code} ~ '^[A-Z0-9][A-Z0-9-]{2,31}$'`),
+  ],
+);
+
+export const couponBooks = pgTable(
+  "coupon_books",
+  {
+    couponId: uuid("coupon_id")
+      .notNull()
+      .references(() => coupons.id, { onDelete: "cascade" }),
+    bookId: uuid("book_id")
+      .notNull()
+      .references(() => books.id, { onDelete: "cascade" }),
+  },
+  (t) => [primaryKey({ columns: [t.couponId, t.bookId] })],
+);
+
 export const orders = pgTable(
   "orders",
   {
@@ -432,10 +479,14 @@ export const orders = pgTable(
     /** A pending order is abandoned (canceled) after this time. */
     expiresAt: timestamp("expires_at", { withTimezone: true }),
     refundedAt: timestamp("refunded_at", { withTimezone: true }),
+    /** Discount code applied at checkout; totalCents is already reduced by discountCents. */
+    couponId: uuid("coupon_id").references(() => coupons.id, { onDelete: "restrict" }),
+    discountCents: integer("discount_cents").notNull().default(0),
     ...timestamps,
   },
   (t) => [
     index("orders_user_idx").on(t.userId),
+    index("orders_coupon_idx").on(t.couponId),
     uniqueIndex("orders_provider_ref_idx").on(t.provider, t.providerRef),
   ],
 );

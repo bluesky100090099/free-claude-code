@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useId, useState, type FormEvent, type ReactNode } from "react";
+import { useCaptcha } from "./captcha";
 import { authClient, authErrorMessage } from "./client";
 
 const MIN = 10;
@@ -79,7 +80,7 @@ function PasswordField({ label, name, autoComplete, hint }: { label: string; nam
   );
 }
 
-function FormShell({ onSubmit, children, error, busy, submit }: { onSubmit: (data: FormData) => Promise<void>; children: ReactNode; error: string | null; busy: boolean; submit: string }) {
+function FormShell({ onSubmit, children, error, busy, submit, captcha }: { onSubmit: (data: FormData) => Promise<void>; children: ReactNode; error: string | null; busy: boolean; submit: string; captcha?: ReturnType<typeof useCaptcha> }) {
   async function handle(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (busy) return;
@@ -88,12 +89,13 @@ function FormShell({ onSubmit, children, error, busy, submit }: { onSubmit: (dat
   return (
     <form onSubmit={handle} method="post" noValidate={false} className="grid gap-4" aria-busy={busy}>
       {children}
+      {captcha?.element}
       {error ? (
         <p role="alert" className="rounded-lg border border-danger/30 bg-danger/5 px-3 py-2 text-sm text-danger" data-testid="auth-error">
           {error}
         </p>
       ) : null}
-      <button type="submit" className="btn btn-primary w-full" disabled={busy}>
+      <button type="submit" className="btn btn-primary w-full" disabled={busy || (captcha ? !captcha.ready : false)}>
         {busy ? "Please wait…" : submit}
       </button>
     </form>
@@ -115,15 +117,18 @@ export function SignInForm({ next }: { next: string }) {
   const router = useRouter();
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const captcha = useCaptcha("sign-in");
   return (
     <FormShell
       submit="Sign in"
       error={error}
       busy={busy}
+      captcha={captcha}
       onSubmit={async (d) => {
         setBusy(true);
         setError(null);
-        const { data, error } = await authClient.signIn.email({ email: str(d, "email").trim(), password: str(d, "password"), callbackURL: next });
+        const { data, error } = await authClient.signIn.email({ email: str(d, "email").trim(), password: str(d, "password"), callbackURL: next, fetchOptions: captcha.fetchOptions });
+        captcha.reset();
         if (error) {
           setError(authErrorMessage(error));
           setBusy(false);
@@ -153,6 +158,7 @@ export function SignUpForm() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [sentTo, setSentTo] = useState<string | null>(null);
+  const captcha = useCaptcha("sign-up");
   if (sentTo) {
     return (
       <Notice title="Check your email">
@@ -167,6 +173,7 @@ export function SignUpForm() {
       submit="Create account"
       error={error}
       busy={busy}
+      captcha={captcha}
       onSubmit={async (d) => {
         const password = str(d, "password");
         if (password.length < MIN) {
@@ -176,7 +183,8 @@ export function SignUpForm() {
         setBusy(true);
         setError(null);
         const email = str(d, "email").trim();
-        const { error } = await authClient.signUp.email({ name: str(d, "name").trim(), email, password, callbackURL: "/library?welcome=1" });
+        const { error } = await authClient.signUp.email({ name: str(d, "name").trim(), email, password, callbackURL: "/library?welcome=1", fetchOptions: captcha.fetchOptions });
+        captcha.reset();
         setBusy(false);
         if (error) setError(authErrorMessage(error));
         else setSentTo(email);
@@ -193,6 +201,7 @@ export function ForgotPasswordForm() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [sent, setSent] = useState(false);
+  const captcha = useCaptcha("password-reset");
   if (sent) {
     return (
       <Notice title="Check your email">
@@ -205,10 +214,12 @@ export function ForgotPasswordForm() {
       submit="Send reset link"
       error={error}
       busy={busy}
+      captcha={captcha}
       onSubmit={async (d) => {
         setBusy(true);
         setError(null);
-        const { error } = await authClient.requestPasswordReset({ email: str(d, "email").trim(), redirectTo: "/reset-password" });
+        const { error } = await authClient.requestPasswordReset({ email: str(d, "email").trim(), redirectTo: "/reset-password", fetchOptions: captcha.fetchOptions });
+        captcha.reset();
         setBusy(false);
         if (error) setError(authErrorMessage(error));
         else setSent(true);

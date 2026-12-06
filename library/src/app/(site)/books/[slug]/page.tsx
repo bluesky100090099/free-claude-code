@@ -5,7 +5,7 @@ import { BookCover } from "@/components/BookCover";
 import { BookGrid } from "@/components/BookCard";
 import { appUrl, site } from "@/config/site";
 import { ContinueReading } from "@/features/reader/ContinueReading";
-import { authorLine, formatDate, formatPrice } from "@/lib/format";
+import { authorLine, formatDate, formatPrice, priceInputValue } from "@/lib/format";
 import { SaveBookButton } from "@/app/(site)/account/AccountForms";
 import { isSaved } from "@/server/account/library";
 import { getCurrentUser } from "@/server/auth/viewer";
@@ -70,7 +70,7 @@ export default async function BookPage(props: PageProps<"/books/[slug]">) {
     url: `${appUrl()}/books/${detail.slug}`,
     genre: detail.genres.map((g) => g.name),
     offers: detail.purchasable
-      ? { "@type": "Offer", price: (detail.priceCents / 100).toFixed(2), priceCurrency: detail.currency, availability: "https://schema.org/PreOrder" }
+      ? { "@type": "Offer", price: priceInputValue(detail.priceCents, detail.currency), priceCurrency: detail.currency, availability: "https://schema.org/PreOrder" }
       : undefined,
   };
 
@@ -340,7 +340,7 @@ function BuyingOptions({
             <p className="mt-1 text-muted">Yours to keep, with or without a membership.</p>
             {open && buyChoices.length ? (
               <div className="mt-2">
-                <ActionButton action={buyBookAction} fields={{ bookId: detail.id, back }} label={buyLabel} testId="buy-form" choices={signedIn ? buyChoices : undefined} />
+                <ActionButton action={buyBookAction} fields={{ bookId: detail.id, back }} label={buyLabel} testId="buy-form" choices={signedIn ? buyChoices : undefined} couponField={signedIn} />
               </div>
             ) : open ? (
               <p className="mt-2 text-muted">No payment option accepts {detail.currency} yet.</p>

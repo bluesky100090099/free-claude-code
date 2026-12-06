@@ -1,18 +1,22 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
 import { LocalStorageDriver } from "./local";
+import { S3StorageDriver, s3SettingsFromEnv } from "./s3";
 import type { StorageDriver } from "./types";
 
 let driver: StorageDriver | undefined;
 
 export function storage(): StorageDriver {
   if (driver) return driver;
-  const kind = process.env.STORAGE_DRIVER ?? "local";
+  const kind = (process.env.STORAGE_DRIVER ?? "").trim().toLowerCase() || "local";
   if (kind === "local") {
     driver = new LocalStorageDriver(process.env.STORAGE_LOCAL_DIR ?? "./storage");
     return driver;
   }
-  // The S3-compatible driver is added in the deployment stage (Stage 9).
+  if (kind === "s3") {
+    driver = new S3StorageDriver(s3SettingsFromEnv());
+    return driver;
+  }
   throw new Error(`Unsupported STORAGE_DRIVER: ${kind}`);
 }
 

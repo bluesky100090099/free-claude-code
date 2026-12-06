@@ -1,6 +1,7 @@
 import "server-only";
 import { sql } from "drizzle-orm";
 import { db } from "@/server/db/client";
+import { clientIp } from "@/server/http/client-ip";
 
 /**
  * Fixed-window counter stored in Postgres, so limits hold across server instances.
@@ -20,12 +21,11 @@ export async function rateLimit(key: string, limit: number, windowSeconds: numbe
 }
 
 /**
- * Client key for anonymous limits. On Vercel the platform overwrites x-forwarded-for,
- * so its first entry is the real client address. Behind other proxies, make sure they
- * do the same before relying on this.
+ * Client key for limits: the account when signed in, otherwise the client IP resolved by
+ * CLIENT_IP_HEADER / TRUSTED_PROXIES (src/server/http/client-ip.ts). Requests whose address
+ * can't be trusted share one "unknown" bucket, so forging headers can't buy extra attempts.
  */
 export function clientKey(req: Request, userId: string | null): string {
   if (userId) return `u:${userId}`;
-  const fwd = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim();
-  return `ip:${fwd || req.headers.get("x-real-ip") || "unknown"}`;
+  return `ip:${clientIp(req.headers) ?? "unknown"}`;
 }

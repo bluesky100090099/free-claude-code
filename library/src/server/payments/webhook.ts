@@ -1,4 +1,6 @@
 import "server-only";
+import { after } from "next/server";
+import { sendPaymentNotice } from "./notices";
 import { applyPaymentEvent } from "./process";
 import { enabledProvider } from "./registry";
 
@@ -20,5 +22,17 @@ export async function receiveWebhook(providerId: string, req: Request): Promise<
   // Genuine but irrelevant notifications are acknowledged so the provider stops retrying.
   if ("ignore" in verified) return reply(200, { outcome: "ignored", reason: verified.ignore });
   const result = await applyPaymentEvent(provider.id, verified.envelope);
+  // Only the first, successful processing of an event emails the reader.
+  // Sent after the response so a slow email service can't make the provider time out and retry.
+  // Outside a request (scripts, tests) `after` is unavailable and the email is sent inline.
+  if (result.outcome === "processed") {
+    const envelope = verified.envelope;
+    const send = () => sendPaymentNotice(provider.id, envelope);
+    try {
+      after(send);
+    } catch {
+      await send();
+    }
+  }
   return reply(200, result);
 }

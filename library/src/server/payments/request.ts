@@ -1,4 +1,5 @@
 import "server-only";
+import { safeNextPath } from "@/lib/safe-redirect";
 import { headers } from "next/headers";
 import { supportsCurrency } from "./provider";
 import { providerFor, providersFor } from "./registry";
@@ -14,10 +15,9 @@ export async function checkoutMode(): Promise<"closed" | "test" | "live"> {
   return !p ? "closed" : p.isTest ? "test" : "live";
 }
 
-/** Only same-site relative paths may be used as “come back here” targets. */
+/** Same rules as sign-in's `next` (one implementation): same-site paths only, no control characters. */
 export function safeReturnPath(v: unknown, fallback = "/"): string {
-  const s = typeof v === "string" ? v : "";
-  return s.startsWith("/") && !s.startsWith("//") && !s.startsWith("/\\") ? s.slice(0, 500) : fallback;
+  return typeof v === "string" && v.length <= 500 ? safeNextPath(v, fallback) : fallback;
 }
 
 export type PaymentChoice = { id: string; label: string; methods: string };

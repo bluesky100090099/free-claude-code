@@ -34,3 +34,33 @@ export function passwordChangedMessage(to: string, name: string): Email {
   const lines = [`Hello ${name},`, "The password for your account was just changed and your other sessions were signed out.", "If this wasn’t you, reset your password straight away."];
   return { to, subject: `Your ${SITE} password was changed`, text: lines.join("\n\n"), html: layout("Password changed", lines) };
 }
+
+// ─── Purchase and membership notices ────────────────────────────────────────────────
+
+export type ReceiptLine = { label: string; value: string };
+
+/**
+ * Confirmation emails for payments. These are the library's own confirmations, not tax
+ * invoices: when a merchant of record (e.g. Paddle) is used, its receipt/invoice is sent
+ * separately by that company.
+ */
+export function paymentNoticeMessage(o: {
+  to: string;
+  name: string;
+  subject: string;
+  title: string;
+  intro: string[];
+  lines: ReceiptLine[];
+  outro: string[];
+  action?: { label: string; url: string };
+  test: boolean;
+}): Email {
+  const subject = `${o.test ? "[TEST] " : ""}${o.subject}`.replace(/[\r\n]+/g, " ").slice(0, 200);
+  const testNote = o.test ? ["This was a test payment in a sandbox: no real money was taken."] : [];
+  const paragraphs = [`Hello ${o.name},`, ...testNote, ...o.intro];
+  const table = o.lines.map((l) => `${l.label}: ${l.value}`);
+  const text = [...paragraphs, table.join("\n"), ...o.outro, ...(o.action ? [`${o.action.label}: ${o.action.url}`] : [])].join("\n\n");
+  const rows = o.lines.map((l) => `<tr><td style="padding:4px 12px 4px 0;color:#555">${escape(l.label)}</td><td style="padding:4px 0">${escape(l.value)}</td></tr>`).join("");
+  const html = layout(o.title, paragraphs).replace(`<p style="font-size:12px;color:#777">${SITE}</p>`, () => `<table style="margin:0 0 16px;font-size:15px">${rows}</table>${o.outro.map((p) => `<p style="margin:0 0 16px">${escape(p)}</p>`).join("")}${o.action ? `<p style="margin:24px 0"><a href="${escape(o.action.url)}" style="background:#5b3a1a;color:#fff;padding:12px 20px;border-radius:999px;text-decoration:none;font-weight:600">${escape(o.action.label)}</a></p>` : ""}<p style="font-size:12px;color:#777">${SITE}</p>`);
+  return { to: o.to, subject, text, html };
+}

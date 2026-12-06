@@ -9,6 +9,8 @@ const good = {
   EMAIL_DRIVER: "resend",
   RESEND_API_KEY: "re_test_key",
   EMAIL_FROM: "Library <hello@books.example.com>",
+  STORAGE_DRIVER: "s3",
+  S3_BUCKET: "library-private",
 };
 
 describe("production configuration check", () => {
@@ -40,6 +42,16 @@ describe("production configuration check", () => {
     expect(productionConfigProblems({ ...good, APP_URL: "http://books.example.com", BETTER_AUTH_URL: "http://books.example.com" }).join(" ")).toMatch(/https/);
     expect(productionConfigProblems({ ...good, BETTER_AUTH_SECRET: "short" }).join(" ")).toMatch(/BETTER_AUTH_SECRET/);
     expect(productionConfigProblems({ ...good, APP_URL: undefined, BETTER_AUTH_URL: undefined }).join(" ")).toMatch(/https/);
+  });
+
+  it("requires durable private storage", () => {
+    expect(productionConfigProblems({ ...good, STORAGE_DRIVER: undefined }).join(" ")).toMatch(/STORAGE_LOCAL_PERSISTENT/);
+    expect(productionConfigProblems({ ...good, STORAGE_DRIVER: "local", STORAGE_LOCAL_PERSISTENT: "true" })).toEqual([]);
+    expect(productionConfigProblems({ ...good, STORAGE_DRIVER: "local", STORAGE_LOCAL_PERSISTENT: "true", VERCEL: "1" }).join(" ")).toMatch(/Vercel/);
+    expect(productionConfigProblems({ ...good, S3_BUCKET: "" }).join(" ")).toMatch(/S3_BUCKET/);
+    expect(productionConfigProblems({ ...good, S3_ACCESS_KEY_ID: "x" }).join(" ")).toMatch(/both/);
+    expect(productionConfigProblems({ ...good, S3_ENDPOINT: "http://minio:9000" }).join(" ")).toMatch(/https/);
+    expect(productionConfigProblems({ ...good, STORAGE_DRIVER: "ftp" }).join(" ")).toMatch(/STORAGE_DRIVER/);
   });
 
   it("refuses a seeded admin password and NEXT_PUBLIC_ secrets", () => {

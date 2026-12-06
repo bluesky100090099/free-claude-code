@@ -14,6 +14,7 @@ const NAV = [
   ["/admin/users", "Readers"],
   ["/admin/orders", "Orders"],
   ["/admin/memberships", "Memberships"],
+  ["/admin/coupons", "Discount codes"],
   ["/admin/settings", "Settings"],
   ["/admin/audit", "Activity log"],
 ] as const;

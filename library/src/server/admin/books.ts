@@ -27,7 +27,7 @@ import {
 } from "@/server/db/schema";
 import { newKey, storage } from "@/server/storage";
 import { audit } from "./audit";
-import { AdminInputError, parsePrice, parseWith, SLUG_RE, slugify } from "./errors";
+import { AdminInputError, parsePrice, parseWith, SLUG_RE, slugify, toStoredAmount } from "./errors";
 import type { Admin } from "./guard";
 
 export type BookRow = typeof books.$inferSelect;
@@ -166,6 +166,9 @@ export const bookMetadataSchema = z.object({
   featured: z.boolean(),
 }).superRefine((v, ctx) => {
   // Price 0 means free for everyone, which contradicts “not sold individually”.
+  if (toStoredAmount(v.price, v.currency) === null) {
+    ctx.addIssue({ code: "custom", path: ["price"], message: `${v.currency} has no decimal places: enter a whole amount.` });
+  }
   if (v.price === 0 && !v.purchasable) {
     ctx.addIssue({ code: "custom", path: ["price"], message: "A price of 0 makes the book free for everyone. Set a price, or tick “Sold individually” to give it away." });
   }
@@ -213,7 +216,7 @@ export async function updateBookMetadata(admin: Admin, bookId: string, input: Bo
     throw new AdminInputError("Please correct the highlighted fields.", { slug: "The URL of a published or archived book can’t change: links to it would break." });
   }
   const { price, ...rest } = v;
-  const next = { ...rest, priceCents: price };
+  const next = { ...rest, priceCents: toStoredAmount(price, rest.currency)! };
   const changed = (Object.keys(next) as (keyof typeof next)[]).filter((k) => String(next[k] ?? "") !== String(book[k] ?? ""));
   if (book.status === "published") {
     const problems = publishProblems({ ...book, ...next }, await filesOf(bookId));

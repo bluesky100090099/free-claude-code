@@ -78,6 +78,27 @@ Nothing is hard-coded. The store currency is chosen in Admin → Settings; each 
 has its own price and currency. The checklist warns when a published price's currency can't
 be taken by any enabled provider. No price in the seed data is final.
 
+## Discount codes
+
+Admin → Discount codes creates codes for **single-book purchases** (a percentage from 1 to 90,
+or a fixed amount in one currency), for all books or chosen ones, with optional start and end
+times (UTC), a total use limit and "once per reader". At checkout the code is checked on the
+server, and the reduced total is written on the order and sent to the provider as the
+order's price. The webhook must then match that reduced total exactly, as for any order. A
+discount can never bring a book to zero (use a grant for that). Codes count as used by paid
+orders and by checkouts still open. A code's terms can't be edited, only switched off, so
+past orders keep an accurate record.
+
+Memberships aren't discounted by these codes. A recurring discount has to be created in the
+provider (for example a Paddle discount) and would need its own integration.
+
+## Receipts
+
+The site emails the reader after each verified payment event: purchase receipt, refund
+confirmation, and membership started, renewed, payment failed, cancellation scheduled and
+ended. Test payments are marked "[TEST]". Paddle also sends its own receipt or invoice as
+merchant of record, and the site's email says so. The site's emails aren't tax invoices.
+
 ## Before going live (owner or a legally authorised person)
 
 1. **Merchant eligibility.** Apply to Paddle with the real business details and confirm in
