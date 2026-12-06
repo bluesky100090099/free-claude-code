@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { redirect } from "next/navigation";
-import { SignInForm } from "@/features/auth/forms";
+import { PasskeySignInButton, SignInForm } from "@/features/auth/forms";
 import { safeNextPath } from "@/lib/safe-redirect";
 import { getCurrentUser } from "@/server/auth/viewer";
 
@@ -24,6 +24,12 @@ export default async function SignInPage({ searchParams }: PageProps<"/sign-in">
       <div className="mt-6">
         <SignInForm next={next} />
       </div>
+      <div className="my-5 flex items-center gap-3 text-xs uppercase tracking-wide text-muted" aria-hidden="true">
+        <span className="h-px flex-1 bg-line" />
+        or
+        <span className="h-px flex-1 bg-line" />
+      </div>
+      <PasskeySignInButton next={next} />
       <p className="mt-6 text-center text-sm text-ink-soft">
         New here?{" "}
         <Link href="/sign-up" className="font-medium text-ink underline-offset-2 hover:underline">

@@ -1,9 +1,11 @@
 "use client";
 
+import { passkeyClient } from "@better-auth/passkey/client";
+import { twoFactorClient } from "better-auth/client/plugins";
 import { createAuthClient } from "better-auth/react";
 
 /** Browser client for the Better Auth endpoints under /api/auth (same origin). */
-export const authClient = createAuthClient();
+export const authClient = createAuthClient({ plugins: [twoFactorClient(), passkeyClient()] });
 
 type AuthError = { status?: number; code?: string; message?: string } | null | undefined;
 
@@ -24,6 +26,18 @@ export function authErrorMessage(error: AuthError, fallback = "Something went wr
       return "Enter a valid email address.";
     case "INVALID_PASSWORD":
       return "Your current password isn’t correct.";
+    case "INVALID_CODE":
+    case "INVALID_BACKUP_CODE":
+      return "That code didn’t work. Check it and try again.";
+    case "TOO_MANY_ATTEMPTS_REQUEST_NEW_CODE":
+    case "ACCOUNT_TEMPORARILY_LOCKED":
+      return "Too many wrong codes. Wait 15 minutes and try again.";
+    case "INVALID_TWO_FACTOR_COOKIE":
+      return "Your sign-in took too long. Please start again.";
+    case "ADMIN_REQUIRES_TWO_FACTOR":
+      return "Administrators must keep two-step verification turned on.";
+    case "RECENT_SIGN_IN_REQUIRED":
+      return "For your security, sign out and sign in again before adding a passkey.";
     case "INVALID_TOKEN":
       return "This link is invalid or has expired. Please request a new one.";
     default:

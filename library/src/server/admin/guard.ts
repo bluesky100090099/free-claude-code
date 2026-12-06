@@ -14,11 +14,19 @@ export type Admin = Viewer & { role: "admin" };
 
 const isAdmin = (v: Viewer | null): v is Admin => v?.role === "admin";
 
+/**
+ * Administrators must have two-step verification turned on AND be using a session that
+ * passed it (authenticator code, backup code or passkey). A password alone never reaches
+ * admin pages, actions or APIs.
+ */
+export const hasStrongAuth = (v: Viewer) => v.twoFactorEnabled && v.secondFactor;
+
 /** Pages: signed-out visitors go to sign-in; signed-in non-admins get a plain 404. */
 export async function requireAdminPage(path = "/admin"): Promise<Admin> {
   const viewer = await getCurrentUser();
   if (!viewer) redirect(`/sign-in?next=${encodeURIComponent(path)}`);
   if (!isAdmin(viewer)) notFound();
+  if (!hasStrongAuth(viewer)) redirect(`/account/security?required=admin&next=${encodeURIComponent(path)}`);
   return viewer;
 }
 
@@ -31,7 +39,7 @@ export class AdminDenied extends Error {
 /** Server actions. Next.js also rejects cross-origin Server Action calls. */
 export async function requireAdminAction(): Promise<Admin> {
   const viewer = await getCurrentUser();
-  if (!isAdmin(viewer)) throw new AdminDenied();
+  if (!isAdmin(viewer) || !hasStrongAuth(viewer)) throw new AdminDenied();
   return viewer;
 }
 
@@ -44,5 +52,6 @@ export async function requireAdminRequest(req: Request, mutating: boolean): Prom
   const viewer = await getCurrentUser(req);
   if (!viewer) return json({ error: "Sign in required." }, { status: 401 });
   if (!isAdmin(viewer)) return json({ error: "Not found" }, { status: 404 });
+  if (!hasStrongAuth(viewer)) return json({ error: "Two-step verification required." }, { status: 403 });
   return viewer;
 }

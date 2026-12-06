@@ -11,12 +11,17 @@ export type Viewer = {
   emailVerified: boolean;
   hemisphere: "northern" | "southern" | null;
   sessionId: string;
+  /** Two-step verification (authenticator app) is turned on for the account. */
+  twoFactorEnabled: boolean;
+  /** This session was created by passing a second factor (code, backup code or passkey). */
+  secondFactor: boolean;
 };
 
 async function lookup(h: Headers): Promise<Viewer | null> {
   const result = await auth.api.getSession({ headers: h });
   if (!result) return null;
-  const u = result.user as typeof result.user & { role?: string | null; hemisphere?: string | null };
+  const u = result.user as typeof result.user & { role?: string | null; hemisphere?: string | null; twoFactorEnabled?: boolean | null };
+  const sess = result.session as typeof result.session & { secondFactorAt?: Date | string | null };
   // Unverified accounts cannot sign in, but never treat one as a viewer if it ever has a session.
   if (!u.emailVerified) return null;
   return {
@@ -27,6 +32,8 @@ async function lookup(h: Headers): Promise<Viewer | null> {
     emailVerified: u.emailVerified,
     hemisphere: u.hemisphere === "northern" || u.hemisphere === "southern" ? u.hemisphere : null,
     sessionId: result.session.id,
+    twoFactorEnabled: Boolean(u.twoFactorEnabled),
+    secondFactor: Boolean(sess.secondFactorAt),
   };
 }
 

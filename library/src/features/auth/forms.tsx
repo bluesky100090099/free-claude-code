@@ -123,10 +123,15 @@ export function SignInForm({ next }: { next: string }) {
       onSubmit={async (d) => {
         setBusy(true);
         setError(null);
-        const { error } = await authClient.signIn.email({ email: str(d, "email").trim(), password: str(d, "password"), callbackURL: next });
+        const { data, error } = await authClient.signIn.email({ email: str(d, "email").trim(), password: str(d, "password"), callbackURL: next });
         if (error) {
           setError(authErrorMessage(error));
           setBusy(false);
+          return;
+        }
+        // Accounts with two-step verification get no session yet: ask for the code first.
+        if (data && "twoFactorRedirect" in data && data.twoFactorRedirect) {
+          router.push(`/sign-in/verify?next=${encodeURIComponent(next)}`);
           return;
         }
         router.replace(next);
@@ -321,5 +326,93 @@ export function SignOutButton({ className = "btn btn-secondary" }: { className?:
         </span>
       ) : null}
     </>
+  );
+}
+
+/** Second sign-in step: a code from the authenticator app, or a one-time backup code. */
+export function TwoFactorForm({ next }: { next: string }) {
+  const router = useRouter();
+  const [mode, setMode] = useState<"totp" | "backup">("totp");
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const codeId = useId();
+  return (
+    <FormShell
+      submit="Verify and sign in"
+      error={error}
+      busy={busy}
+      onSubmit={async (d) => {
+        setBusy(true);
+        setError(null);
+        const code = str(d, "code").replace(/\s+/g, "");
+        // Never "trust this device": every password sign-in asks for the second step again.
+        const { error } = mode === "totp" ? await authClient.twoFactor.verifyTotp({ code }) : await authClient.twoFactor.verifyBackupCode({ code });
+        if (error) {
+          setError(authErrorMessage(error));
+          setBusy(false);
+          return;
+        }
+        router.replace(next);
+        router.refresh();
+      }}
+    >
+      <div>
+        <label htmlFor={codeId} className="mb-1 block text-sm font-medium">
+          {mode === "totp" ? "6-digit code from your authenticator app" : "One of your backup codes"}
+        </label>
+        <input
+          id={codeId}
+          key={mode}
+          name="code"
+          required
+          autoFocus
+          autoComplete="one-time-code"
+          inputMode={mode === "totp" ? "numeric" : "text"}
+          pattern={mode === "totp" ? "[0-9 ]{6,7}" : undefined}
+          maxLength={mode === "totp" ? 7 : 32}
+          className="field tracking-widest"
+          data-testid="two-factor-code"
+        />
+      </div>
+      <button type="button" onClick={() => { setMode(mode === "totp" ? "backup" : "totp"); setError(null); }} className="-mt-2 justify-self-start text-sm text-ink-soft underline-offset-2 hover:underline">
+        {mode === "totp" ? "Use a backup code instead" : "Use my authenticator app instead"}
+      </button>
+    </FormShell>
+  );
+}
+
+/** Sign in with a passkey or security key. The device checks your PIN, fingerprint or face; nothing biometric is sent to us. */
+export function PasskeySignInButton({ next }: { next: string }) {
+  const router = useRouter();
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  return (
+    <div className="grid gap-2">
+      <button
+        type="button"
+        className="btn btn-secondary w-full"
+        disabled={busy}
+        data-testid="passkey-sign-in"
+        onClick={async () => {
+          setBusy(true);
+          setError(null);
+          const res = await authClient.signIn.passkey();
+          if (res?.error) {
+            setError(res.error.message?.includes("cancel") ? "Passkey sign-in was cancelled." : "That passkey didn’t work here. Use your email and password instead.");
+            setBusy(false);
+            return;
+          }
+          router.replace(next);
+          router.refresh();
+        }}
+      >
+        {busy ? "Waiting for your device…" : "Sign in with a passkey or security key"}
+      </button>
+      {error ? (
+        <p role="alert" className="text-sm text-danger">
+          {error}
+        </p>
+      ) : null}
+    </div>
   );
 }

@@ -1,4 +1,5 @@
 import "server-only";
+import { currencyForNewItems } from "@/server/settings/store";
 import { createHash } from "node:crypto";
 import { and, asc, desc, eq, ilike, inArray, ne, or, sql } from "drizzle-orm";
 import { z } from "zod";
@@ -15,6 +16,10 @@ import {
   entitlements,
   genres,
   orderItems,
+  orders,
+  subscriptionPlanBooks,
+  subscriptionPlans,
+  subscriptions,
   publishers,
   type EpubManifest,
   type FileManifest,
@@ -194,7 +199,7 @@ export async function createDraftBook(admin: Admin, input: { title: string }, ct
   for (let i = 2; await slugTaken(slug); i++) slug = `${base}-${i}`.slice(0, 100);
   const publisherId = await defaultPublisherId();
   return db.transaction(async (tx) => {
-    const [row] = await tx.insert(books).values({ title, slug, publisherId, status: "draft", priceCents: 0 }).returning({ id: books.id });
+    const [row] = await tx.insert(books).values({ title, slug, publisherId, status: "draft", priceCents: 0, currency: await currencyForNewItems() }).returning({ id: books.id });
     await audit(admin, { action: "book.created", targetType: "book", targetId: row.id, summary: `Created draft “${title}”`, details: { slug } }, { tx, ip: ctx.ip });
     return row;
   });
@@ -542,4 +547,43 @@ export async function removeCover(admin: Admin, bookId: string, ctx: Ctx = {}) {
     await audit(admin, { action: "cover.removed", targetType: "cover", targetId: bookId, summary: `Removed the cover of “${book.title}” (the generated cover is shown instead)` }, { tx, ip: ctx.ip });
   });
   await storage().delete(book.coverKey).catch(() => {});
+}
+
+/**
+ * Who a status change affects, shown next to the status buttons. Owners (bought or
+ * granted) keep an archived book; members reading it through a membership lose it; a
+ * book with owners can't go back to draft at all.
+ */
+export async function bookStatusImpact(bookId: string, now = new Date()) {
+  const { isSubscriptionLive } = await import("@/domain/entitlements");
+  const [book] = await db.select({ subscriptionEligible: books.subscriptionEligible }).from(books).where(eq(books.id, bookId));
+  const ownerRows = await db
+    .selectDistinct({ userId: entitlements.userId })
+    .from(entitlements)
+    .where(and(eq(entitlements.bookId, bookId), sql`${entitlements.revokedAt} is null`));
+  const owners = new Set(ownerRows.map((r) => r.userId));
+  let members = 0;
+  if (book?.subscriptionEligible) {
+    const subs = await db
+      .select({ userId: subscriptions.userId, status: subscriptions.status, currentPeriodEnd: subscriptions.currentPeriodEnd, scope: subscriptionPlans.scope, planId: subscriptions.planId })
+      .from(subscriptions)
+      .innerJoin(subscriptionPlans, eq(subscriptionPlans.id, subscriptions.planId))
+      .where(inArray(subscriptions.status, ["active", "trialing", "past_due", "canceled"]));
+    const selected = new Set(
+      (await db.select({ planId: subscriptionPlanBooks.planId }).from(subscriptionPlanBooks).where(eq(subscriptionPlanBooks.bookId, bookId))).map((r) => r.planId),
+    );
+    const affected = new Set<string>();
+    for (const s of subs) {
+      if (owners.has(s.userId)) continue;
+      if (s.scope === "selected" && !selected.has(s.planId)) continue;
+      if (isSubscriptionLive({ status: s.status, currentPeriodEnd: s.currentPeriodEnd, plan: { scope: "all_eligible", allowsDownloads: false, bookIds: [] } }, now)) affected.add(s.userId);
+    }
+    members = affected.size;
+  }
+  const [{ n: pending }] = await db
+    .select({ n: sql<number>`count(*)::int` })
+    .from(orderItems)
+    .innerJoin(orders, eq(orders.id, orderItems.orderId))
+    .where(and(eq(orderItems.bookId, bookId), eq(orders.status, "pending")));
+  return { owners: owners.size, members, pendingCheckouts: pending };
 }

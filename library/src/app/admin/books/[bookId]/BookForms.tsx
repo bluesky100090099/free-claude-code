@@ -66,8 +66,19 @@ const STATUS_BUTTONS = {
 } as const;
 
 /** One form for every status change, so its result stays on screen after the buttons change. */
-export function StatusButtons({ bookId, status }: { bookId: string; status: "draft" | "published" | "archived" }) {
+export type StatusImpact = { owners: number; members: number; pendingCheckouts: number };
+
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+export function StatusButtons({ bookId, status, impact }: { bookId: string; status: "draft" | "published" | "archived"; impact?: StatusImpact }) {
   const [state, action, pending] = useActionState(changeBookStatusAction, null);
+  const archiveWarning = impact
+    ? [
+        `${plural(impact.owners, "reader owns", "readers own")} this book and will keep reading and downloading it.`,
+        impact.members ? `${plural(impact.members, "member reads", "members read")} it through a membership and will lose access.` : null,
+        impact.pendingCheckouts ? `${plural(impact.pendingCheckouts, "checkout is", "checkouts are")} in progress; if paid, those buyers will own it.` : null,
+      ].filter(Boolean)
+    : [];
   return (
     <form
       className="grid gap-3"
@@ -76,12 +87,23 @@ export function StatusButtons({ bookId, status }: { bookId: string; status: "dra
         e.preventDefault();
         const submitter = (e.nativeEvent as SubmitEvent).submitter as HTMLButtonElement | null;
         if (pending || !submitter) return;
-        if (submitter.value === "archived" && !window.confirm("Archive this book? It leaves the store; readers who own it keep it.")) return;
+        if (submitter.value === "archived" && !window.confirm(["Archive this book? It leaves the store.", ...archiveWarning].join("\n"))) return;
         const data = new FormData(e.currentTarget, submitter);
         startTransition(() => action(data));
       }}
     >
       <input type="hidden" name="bookId" value={bookId} />
+      {impact && status !== "draft" ? (
+        <div className="rounded-xl bg-parchment px-3 py-2 text-xs" data-testid="status-impact">
+          <p className="font-semibold">Before you archive or unpublish</p>
+          <ul className="mt-1 list-disc pl-4">
+            {archiveWarning.map((w) => (
+              <li key={w}>{w}</li>
+            ))}
+            <li>{impact.owners ? "It can’t go back to draft while readers own it: archive it instead." : "Back to draft hides it from everyone but admins."}</li>
+          </ul>
+        </div>
+      ) : null}
       {STATUS_BUTTONS[status].map(([target, label, cls]) => (
         <button key={target} type="submit" name="status" value={target} className={`btn ${cls} min-h-10 py-1.5`} disabled={pending}>
           {label}

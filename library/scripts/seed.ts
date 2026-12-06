@@ -3,7 +3,9 @@
  * plan and sample books (metadata only; files come from `seed:files`). It creates no user
  * accounts. Safe to re-run: it upserts by slug.
  *
- * All titles and descriptions are original placeholder content: replace them with your own.
+ * All titles, descriptions and PRICES are development placeholders, not the owner's
+ * decisions: set real prices and currencies in the admin. Refuses to run against
+ * production or a non-local database.
  */
 import { config } from "dotenv";
 config({ path: ".env.local" });
@@ -14,6 +16,10 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
 import * as s from "../src/server/db/schema";
 
+if (process.env.NODE_ENV === "production") throw new Error("The sample seed is for development only.");
+if (!["localhost", "127.0.0.1", "::1"].includes(new URL(process.env.DATABASE_URL ?? "postgres://x").hostname)) {
+  throw new Error("The sample seed only runs against a local database (it would overwrite real books by slug).");
+}
 const pool = new Pool({ connectionString: process.env.DATABASE_URL });
 const db = drizzle(pool, { schema: s });
 

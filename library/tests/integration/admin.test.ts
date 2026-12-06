@@ -13,7 +13,7 @@ import { buildSampleEpub } from "../../scripts/fixtures/sample-epub";
 import { buildSamplePdf } from "../../scripts/fixtures/sample-pdf";
 import { asPaymentEvent, insertUser } from "./users";
 
-type V = { id: string; email: string; name: string; role: "reader" | "admin"; emailVerified: boolean; hemisphere: null; sessionId: string };
+type V = { id: string; email: string; name: string; role: "reader" | "admin"; emailVerified: boolean; hemisphere: null; sessionId: string; twoFactorEnabled: boolean; secondFactor: boolean };
 const state = vi.hoisted(() => ({ viewer: null as V | null }));
 vi.mock("@/server/auth/viewer", () => ({
   getCurrentUser: async () => state.viewer,
@@ -82,7 +82,7 @@ describe.skipIf(!enabled)("admin dashboard", async () => {
     for (const [k, role] of [["admin", "admin"], ["reader", "reader"], ["other", "reader"]] as const) {
       const email = `${k}@test.invalid`;
       const id = await insertUser(db as never, email, role);
-      people[k] = { id, email, name: k, role, emailVerified: true, hemisphere: null, sessionId: crypto.randomUUID() };
+      people[k] = { id, email, name: k, role, emailVerified: true, hemisphere: null, sessionId: crypto.randomUUID(), twoFactorEnabled: true, secondFactor: true };
     }
     epub = await buildSampleEpub({ title: "Uploaded", chapters: 4 });
     pdf = await buildSamplePdf({ title: "Uploaded" });
@@ -138,6 +138,7 @@ describe.skipIf(!enabled)("admin dashboard", async () => {
         ["endMembershipAction", form({ subscriptionId: crypto.randomUUID() })],
         ["savePlanAction", form({ name: "Free for me", price: "0.01", currency: "USD", interval: "month", scope: "all_eligible" })],
         ["refundOrderAction", form({ orderId: crypto.randomUUID(), confirm: "refund" })],
+        ["saveStoreSettingsAction", form({ defaultCurrency: "EUR" })],
       ];
       const exported = Object.keys(actions).filter((k) => typeof (actions as Record<string, unknown>)[k] === "function");
       expect(exported.sort()).toEqual(calls.map(([n]) => n).sort());

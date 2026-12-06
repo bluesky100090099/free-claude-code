@@ -8,6 +8,7 @@ import { createHash } from "node:crypto";
 import { eq, sql } from "drizzle-orm";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildSampleEpub } from "../../scripts/fixtures/sample-epub";
+import { secretFromUri, totp } from "../support/totp";
 import { asPaymentEvent } from "./users";
 
 // Outside a Next.js request there is no cache to revalidate (used by the admin upload route).
@@ -56,6 +57,8 @@ describe.skipIf(!enabled)("authentication (Better Auth)", async () => {
       .filter((c) => !c.endsWith("="))
       .join("; ");
   }
+  /** True only when the response actually issues a session (not when it clears the cookie). */
+  const issuesSession = (res: Response) => res.headers.getSetCookie().some((c) => c.startsWith("ll.session_token=") && !c.startsWith("ll.session_token=;"));
   const sessionCookie = (res: Response) => res.headers.getSetCookie().find((c) => c.startsWith("ll.session_token="));
   const withCookie = (cookie: string, init: RequestInit = {}) =>
     new Request(`${ORIGIN}/x`, { ...init, headers: { cookie, origin: ORIGIN, host: new URL(ORIGIN).host, "x-forwarded-for": ip, ...(init.headers as Record<string, string>) } });
@@ -429,8 +432,116 @@ describe.skipIf(!enabled)("authentication (Better Auth)", async () => {
     });
   });
 
+  /** Turn on two-step verification through the real endpoints; returns the TOTP secret and backup codes. */
+  async function enrollTotp(cookie: string, password = "correct horse battery") {
+    const enable = await call("/two-factor/enable", { body: { password }, cookie });
+    expect(enable.status).toBe(200);
+    const { totpURI, backupCodes } = (await enable.json()) as { totpURI: string; backupCodes: string[] };
+    const secret = secretFromUri(totpURI);
+    const verify = await call("/two-factor/verify-totp", { body: { code: totp(secret) }, cookie });
+    expect(verify.status).toBe(200);
+    return { secret, backupCodes, cookie: cookieFrom(verify) || cookie };
+  }
+
+  /** Password then authenticator code, as the sign-in page does. */
+  async function signInWithTotp(email: string, secret: string, password = "correct horse battery") {
+    const first = await signIn(email, password);
+    expect(first.status).toBe(200);
+    expect((await first.json()).twoFactorRedirect).toBe(true);
+    expect(issuesSession(first)).toBe(false); // no session from the password alone
+    const second = await call("/two-factor/verify-totp", { body: { code: totp(secret) }, cookie: cookieFrom(first) });
+    expect(second.status).toBe(200);
+    return cookieFrom(second);
+  }
+
+  describe("two-step verification and passkeys", () => {
+    it("TOTP: enrolment needs the password, then sign-in needs a code from a standard authenticator", async () => {
+      const cookie = await registerVerified("totp@test.invalid");
+      expect((await call("/two-factor/enable", { body: { password: "wrong password!!" }, cookie })).status).toBe(400);
+      const before = (await getCurrentUser(withCookie(cookie)))!;
+      expect(before.twoFactorEnabled).toBe(false);
+      expect(before.secondFactor).toBe(false);
+
+      const { secret, backupCodes, cookie: after } = await enrollTotp(cookie);
+      expect(backupCodes).toHaveLength(10);
+      const v = (await getCurrentUser(withCookie(after)))!;
+      expect(v.twoFactorEnabled).toBe(true);
+      expect(v.secondFactor).toBe(true);
+      // Secrets and backup codes are never stored in plain text.
+      const [row] = await db.select().from(s.twoFactors).where(eq(s.twoFactors.userId, v.id));
+      expect(row.secret).not.toContain(secret);
+      for (const c of backupCodes) expect(row.backupCodes).not.toContain(c);
+
+      // A wrong code is refused and no session is issued.
+      const first = await signIn("totp@test.invalid", "correct horse battery");
+      const pending = cookieFrom(first);
+      const wrong = await call("/two-factor/verify-totp", { body: { code: totp(secret, Date.now() + 10 * 60_000) }, cookie: pending });
+      expect(wrong.status).toBe(401);
+      expect(issuesSession(wrong)).toBe(false);
+
+      const good = await signInWithTotp("totp@test.invalid", secret);
+      expect((await getCurrentUser(withCookie(good)))!.secondFactor).toBe(true);
+      const events = await db.select().from(s.securityEvents).where(eq(s.securityEvents.userId, v.id));
+      expect(events.map((e) => e.type)).toEqual(expect.arrayContaining(["two_factor.verified", "sign_in.second_factor"]));
+      // Nothing secret ends up in the security log.
+      expect(JSON.stringify(events)).not.toContain(secret);
+    });
+
+    it("backup codes work once each and are a real second factor", async () => {
+      const cookie = await registerVerified("backup@test.invalid");
+      const { backupCodes } = await enrollTotp(cookie);
+      const first = await signIn("backup@test.invalid", "correct horse battery");
+      const pending = cookieFrom(first);
+      const used = await call("/two-factor/verify-backup-code", { body: { code: backupCodes[0] }, cookie: pending });
+      expect(used.status).toBe(200);
+      expect((await getCurrentUser(withCookie(cookieFrom(used))))!.secondFactor).toBe(true);
+
+      const again = await signIn("backup@test.invalid", "correct horse battery");
+      const reuse = await call("/two-factor/verify-backup-code", { body: { code: backupCodes[0] }, cookie: cookieFrom(again) });
+      expect(reuse.status).toBe(401);
+      expect(issuesSession(reuse)).toBe(false);
+    });
+
+    it("a password reset doesn't remove two-step verification", async () => {
+      const cookie = await registerVerified("reset2fa@test.invalid");
+      const { secret } = await enrollTotp(cookie);
+      expect((await call("/request-password-reset", { body: { email: "reset2fa@test.invalid", redirectTo: "/reset-password" } })).status).toBe(200);
+      const token = new URL(linkIn(lastEmailTo("reset2fa@test.invalid")!.text)).pathname.split("/").pop()!;
+      expect((await call("/reset-password", { body: { token, newPassword: "a brand new passphrase" } })).status).toBe(200);
+      const res = await signIn("reset2fa@test.invalid", "a brand new passphrase");
+      expect((await res.json()).twoFactorRedirect).toBe(true);
+      expect(issuesSession(res)).toBe(false);
+      await signInWithTotp("reset2fa@test.invalid", secret, "a brand new passphrase");
+    });
+
+    it("refuses to add a passkey from an old session that skipped two-step verification, or to sign in by registering one", async () => {
+      const { passkeyRegistrationAllowed, RECENT_SIGN_IN_MS } = await import("@/server/auth/auth");
+      const now = new Date();
+      const old = new Date(now.getTime() - RECENT_SIGN_IN_MS - 1000);
+      expect(passkeyRegistrationAllowed({ user: { twoFactorEnabled: false }, session: { createdAt: now } }, now)).toBe(true);
+      expect(passkeyRegistrationAllowed({ user: { twoFactorEnabled: false }, session: { createdAt: old } }, now)).toBe(false);
+      expect(passkeyRegistrationAllowed({ user: { twoFactorEnabled: true }, session: { createdAt: now, secondFactorAt: null } }, now)).toBe(false);
+      expect(passkeyRegistrationAllowed({ user: { twoFactorEnabled: true }, session: { createdAt: old, secondFactorAt: now } }, now)).toBe(true);
+
+      const cookie = await registerVerified("passkey@test.invalid");
+      const opts = await call("/passkey/generate-register-options", { cookie });
+      expect(opts.status).toBe(200);
+      const body = (await opts.json()) as { rp: { id: string }; authenticatorSelection: { userVerification: string } };
+      expect(body.rp.id).toBe("localhost");
+      expect(body.authenticatorSelection.userVerification).toBe("required");
+      expect((await call("/passkey/generate-register-options", {})).status).toBe(401);
+      const sneaky = await call("/passkey/verify-registration", { body: { response: {}, createSession: true }, cookie });
+      expect(sneaky.status).toBe(400);
+      // Age the session past the window: adding a passkey now needs a fresh sign-in.
+      const me = (await getCurrentUser(withCookie(cookie)))!;
+      await db.update(s.authSessions).set({ createdAt: old }).where(eq(s.authSessions.id, me.sessionId));
+      const stale = await call("/passkey/generate-register-options", { cookie });
+      expect(stale.status).toBe(403);
+    });
+  });
+
   describe("administrators (real sessions, no mocks)", () => {
-    it("only a session whose user was provisioned as admin can use admin routes", async () => {
+    it("admin routes need the admin role AND a session that passed two-step verification", async () => {
       const { setUserRole } = await import("@/server/admin/provisioning");
       const filesRoute = await import("@/app/api/admin/books/[bookId]/files/route");
       const upload = (cookie: string) => {
@@ -445,14 +556,66 @@ describe.skipIf(!enabled)("authentication (Better Auth)", async () => {
       expect((await upload("ll.session_token=forged.value")).status).toBe(401);
 
       const adminCookie = await registerVerified("real-admin@test.invalid");
-      // Same session, before and after provisioning: the role is read from the database on each request.
       expect((await upload(adminCookie)).status).toBe(404);
       await setUserRole(db as never, { email: "real-admin@test.invalid", role: "admin", actorLabel: "cli:test" });
-      const res = await upload(adminCookie);
+      // The role is read from the database on each request, but a password-only session is not enough.
+      const pwOnly = await upload(adminCookie);
+      expect(pwOnly.status).toBe(403);
+      expect((await pwOnly.json()).error).toMatch(/Two-step verification required/);
+
+      const { secret, cookie: enrolled } = await enrollTotp(adminCookie);
+      const res = await upload(enrolled);
       expect(res.status).toBe(400); // past authorization, refused by the EPUB validation
       expect((await res.json()).error).toMatch(/isn’t an EPUB/);
+
+      // Administrators can't turn two-step verification off.
+      const off = await call("/two-factor/disable", { body: { password: "correct horse battery" }, cookie: enrolled });
+      expect(off.status).toBe(403);
+      expect((await getCurrentUser(withCookie(enrolled)))!.twoFactorEnabled).toBe(true);
+
+      // A fresh sign-in with password + code gets in; tampering with the session row can't fake it.
+      const fresh = await signInWithTotp("real-admin@test.invalid", secret);
+      expect((await upload(fresh)).status).toBe(400);
+
       await setUserRole(db as never, { email: "real-admin@test.invalid", role: "reader", actorLabel: "cli:test", allowLastAdminRemoval: true });
-      expect((await upload(adminCookie)).status).toBe(404);
+      expect((await upload(fresh)).status).toBe(404);
+    });
+
+    it("operator recovery removes the second factor and every session, but still needs the password", async () => {
+      const { resetSecondFactors, setUserRole, ProvisioningError } = await import("@/server/admin/provisioning");
+      const cookie = await registerVerified("lost-phone@test.invalid");
+      const { secret } = await enrollTotp(cookie);
+      const r = await resetSecondFactors(db as never, { email: "Lost-Phone@test.invalid", actorLabel: "cli:test" });
+      expect(r.removedTwoFactor).toBe(true);
+      expect(r.endedSessions).toBeGreaterThan(0);
+      expect(await getCurrentUser(withCookie(cookie))).toBeNull(); // old sessions are gone
+      expect((await signIn("lost-phone@test.invalid", "wrong password!!")).status).toBe(401);
+      const res = await signIn("lost-phone@test.invalid", "correct horse battery");
+      expect(issuesSession(res)).toBe(true); // password still required
+      const u = await userByEmail("lost-phone@test.invalid");
+      const [log] = await db.select().from(s.adminAuditLog).where(eq(s.adminAuditLog.targetId, u.id));
+      expect(log.action).toBe("user.second_factor_reset");
+      expect(JSON.stringify(log)).not.toContain(secret);
+
+      // Administrators need an explicit flag, and stay locked out of admin until they enrol again.
+      const adminCookie = await registerVerified("admin-lost@test.invalid");
+      await setUserRole(db as never, { email: "admin-lost@test.invalid", role: "admin", actorLabel: "cli:test" });
+      await enrollTotp(adminCookie);
+      await expect(resetSecondFactors(db as never, { email: "admin-lost@test.invalid", actorLabel: "cli:test" })).rejects.toBeInstanceOf(ProvisioningError);
+      await resetSecondFactors(db as never, { email: "admin-lost@test.invalid", actorLabel: "cli:test", allowAdmin: true });
+      const back = cookieFrom(await signIn("admin-lost@test.invalid", "correct horse battery"));
+      const v = (await getCurrentUser(withCookie(back)))!;
+      expect(v.role).toBe("admin");
+      expect(v.twoFactorEnabled).toBe(false);
+      await setUserRole(db as never, { email: "admin-lost@test.invalid", role: "reader", actorLabel: "cli:test", allowLastAdminRemoval: true });
+    });
+
+    it("readers may turn two-step verification off (with their password)", async () => {
+      const cookie = await registerVerified("reader-off@test.invalid");
+      const { cookie: enrolled } = await enrollTotp(cookie);
+      expect((await call("/two-factor/disable", { body: { password: "correct horse battery" }, cookie: enrolled })).status).toBe(200);
+      const res = await signIn("reader-off@test.invalid", "correct horse battery");
+      expect(issuesSession(res)).toBe(true);
     });
   });
 

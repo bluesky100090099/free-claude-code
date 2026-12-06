@@ -76,6 +76,8 @@ export const users = pgTable(
     role: userRole("role").notNull().default("reader"),
     /** Hemisphere used for automatic seasons (null = infer / default northern). */
     hemisphere: text("hemisphere"),
+    /** Managed by the Better Auth two-factor plugin (`input: false`). */
+    twoFactorEnabled: boolean("two_factor_enabled").notNull().default(false),
     ...timestamps,
   },
   (t) => [
@@ -96,9 +98,71 @@ export const authSessions = pgTable(
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
     ipAddress: text("ip_address"),
     userAgent: text("user_agent"),
+    /**
+     * When this session was created by passing a second factor (TOTP, backup code or a
+     * user-verified passkey). Null for password-only sessions. Set only by the server.
+     */
+    secondFactorAt: timestamp("second_factor_at", { withTimezone: true }),
     ...timestamps,
   },
   (t) => [index("auth_sessions_user_idx").on(t.userId)],
+);
+
+/** TOTP secrets (encrypted by Better Auth) and backup codes (encrypted) per user. */
+export const twoFactors = pgTable(
+  "two_factors",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    secret: text("secret").notNull(),
+    backupCodes: text("backup_codes").notNull(),
+    verified: boolean("verified").notNull().default(true),
+    failedVerificationCount: integer("failed_verification_count").notNull().default(0),
+    lockedUntil: timestamp("locked_until", { withTimezone: true }),
+  },
+  (t) => [uniqueIndex("two_factors_user_idx").on(t.userId), index("two_factors_secret_idx").on(t.secret)],
+);
+
+/**
+ * WebAuthn credentials (passkeys and FIDO2 security keys). Only the public key and
+ * metadata are stored: biometrics never leave the reader's device.
+ */
+export const passkeys = pgTable(
+  "passkeys",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    name: text("name"),
+    publicKey: text("public_key").notNull(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    credentialID: text("credential_id").notNull(),
+    counter: integer("counter").notNull(),
+    deviceType: text("device_type").notNull(),
+    backedUp: boolean("backed_up").notNull(),
+    transports: text("transports"),
+    aaguid: text("aaguid"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow(),
+  },
+  (t) => [index("passkeys_user_idx").on(t.userId), uniqueIndex("passkeys_credential_idx").on(t.credentialID)],
+);
+
+/** Account security activity shown to the reader (no secrets, codes or keys). */
+export const securityEvents = pgTable(
+  "security_events",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    type: text("type").notNull(),
+    ipAddress: text("ip_address"),
+    userAgent: text("user_agent"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("security_events_user_idx").on(t.userId, t.createdAt)],
 );
 
 /** Sign-in methods. For email + password, providerId = "credential" and `password` is the hash. */

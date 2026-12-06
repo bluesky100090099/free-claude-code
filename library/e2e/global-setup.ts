@@ -3,7 +3,9 @@ import { rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { config } from "dotenv";
 import { Pool } from "pg";
+import type { FullConfig } from "@playwright/test";
 import { hashPassword } from "../src/server/auth/password";
+import { secretFromUri, totp } from "../tests/support/totp";
 
 /** Credentials of the throwaway administrator the browser tests sign in as (gitignored). */
 export const E2E_ADMIN_FILE = "./.e2e-admin.json";
@@ -16,7 +18,7 @@ export const E2E_BOOK_PREFIX = "E2E ";
  * random password, the same way the provisioning command does (role change inside a
  * transaction that sets app.role_change). Refuses to run against a non-local database.
  */
-export default async function globalSetup() {
+export default async function globalSetup(cfg: FullConfig) {
   config({ path: ".env.local", quiet: true });
   config({ quiet: true });
   const url = process.env.DATABASE_URL;
@@ -62,9 +64,27 @@ export default async function globalSetup() {
     } finally {
       client.release();
     }
-    await writeFile(E2E_ADMIN_FILE, JSON.stringify({ email, password }), { mode: 0o600 });
+    // Administrators must use two-step verification: enrol through the running app's real
+    // endpoints, exactly as the security page does, and keep the TOTP secret for the tests.
+    const totpSecret = await enrolTotp(String(cfg.projects[0].use.baseURL), email, password);
+    await writeFile(E2E_ADMIN_FILE, JSON.stringify({ email, password, totpSecret }), { mode: 0o600 });
   } finally {
     await pool.end();
   }
   await rm("./.e2e-emails", { recursive: true, force: true });
+}
+
+async function enrolTotp(base: string, email: string, password: string): Promise<string> {
+  const origin = new URL(base).origin;
+  const post = async (p: string, body: unknown, cookie = "") => {
+    const res = await fetch(`${origin}/api/auth${p}`, { method: "POST", headers: { "content-type": "application/json", origin, cookie }, body: JSON.stringify(body) });
+    if (!res.ok) throw new Error(`${p} failed: ${res.status} ${await res.text()}`);
+    const set = res.headers.getSetCookie().map((c) => c.split(";")[0]).filter((c) => !c.endsWith("="));
+    return { json: (await res.json()) as Record<string, unknown>, cookie: set.join("; ") || cookie };
+  };
+  const signIn = await post("/sign-in/email", { email, password });
+  const enable = await post("/two-factor/enable", { password }, signIn.cookie);
+  const secret = secretFromUri(String(enable.json.totpURI));
+  await post("/two-factor/verify-totp", { code: totp(secret) }, signIn.cookie);
+  return secret;
 }

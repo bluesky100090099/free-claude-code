@@ -4,21 +4,10 @@ import { expect, test, type Page } from "@playwright/test";
 import { makePng } from "../scripts/fixtures/png";
 import { buildSampleEpub } from "../scripts/fixtures/sample-epub";
 import { resetRateLimits } from "./db";
-import { E2E_ADMIN_FILE, E2E_BOOK_PREFIX } from "./global-setup";
+import { signInAdmin } from "./admin-auth";
+import { E2E_BOOK_PREFIX } from "./global-setup";
 
 const PASSWORD = "lantern leaf reading room";
-
-async function adminCredentials(): Promise<{ email: string; password: string }> {
-  return JSON.parse(await readFile(E2E_ADMIN_FILE, "utf8"));
-}
-
-async function signIn(page: Page, email: string, password: string) {
-  await page.goto("/sign-in");
-  await page.getByLabel("Email").fill(email);
-  await page.getByLabel("Password", { exact: true }).fill(password);
-  await page.getByRole("button", { name: "Sign in" }).click();
-  await expect(page).toHaveURL(/\/library/);
-}
 
 async function signUpReader(page: Page) {
   const email = `admin-probe-${Date.now()}@e2e.invalid`;
@@ -65,8 +54,7 @@ test.describe("admin dashboard", () => {
 
   test("an admin creates a draft, uploads an EPUB and cover, sets the preview and publishes @mobile", async ({ page, browser }) => {
     test.setTimeout(90_000);
-    const admin = await adminCredentials();
-    await signIn(page, admin.email, admin.password);
+    await signInAdmin(page);
     await page.getByRole("link", { name: "Admin", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Overview" })).toBeVisible();
     await expect(page.getByTestId("book-stats")).toContainText("Published");

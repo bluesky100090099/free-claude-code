@@ -270,3 +270,12 @@ export async function refundOrderAction(_prev: AdminActionState, form: FormData)
   if (state?.ok) revalidatePath(`/admin/orders/${orderId}`);
   return state;
 }
+
+export async function saveStoreSettingsAction(_prev: AdminActionState, form: FormData): Promise<AdminActionState> {
+  const state = await run(async (admin, ctx) => {
+    const { saveStoreSettings } = await import("@/server/settings/store");
+    await saveStoreSettings(admin, { defaultCurrency: str(form, "defaultCurrency") }, ctx);
+  }, "Saved.");
+  if (state?.ok) revalidatePath("/admin/settings");
+  return state;
+}

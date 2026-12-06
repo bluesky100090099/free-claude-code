@@ -9,7 +9,7 @@ import { buildSampleEpub } from "../../scripts/fixtures/sample-epub";
 import { testHeaders } from "../support/next-headers";
 import { insertUser } from "./users";
 
-type V = { id: string; email: string; name: string; role: "reader" | "admin"; emailVerified: boolean; hemisphere: null; sessionId: string };
+type V = { id: string; email: string; name: string; role: "reader" | "admin"; emailVerified: boolean; hemisphere: null; sessionId: string; twoFactorEnabled: boolean; secondFactor: boolean };
 const state = vi.hoisted(() => ({ viewer: null as V | null }));
 vi.mock("@/server/auth/viewer", () => ({
   getCurrentUser: async () => state.viewer,
@@ -68,7 +68,7 @@ describe.skipIf(!enabled)("admin commerce", async () => {
     for (const [k, role] of [["admin", "admin"], ["reader", "reader"]] as const) {
       const email = `${k}@shop.invalid`;
       const id = await insertUser(db as never, email, role);
-      people[k] = { id, email, name: k, role, emailVerified: true, hemisphere: null, sessionId: crypto.randomUUID() };
+      people[k] = { id, email, name: k, role, emailVerified: true, hemisphere: null, sessionId: crypto.randomUUID(), twoFactorEnabled: true, secondFactor: true };
     }
   });
 

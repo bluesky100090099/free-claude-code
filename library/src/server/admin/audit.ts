@@ -8,7 +8,7 @@ type Tx = Pick<typeof db, "insert">;
 
 export type AuditEntry = {
   action: string;
-  targetType: "book" | "book_file" | "cover" | "contributor" | "genre" | "user" | "entitlement" | "subscription" | "plan" | "order";
+  targetType: "book" | "book_file" | "cover" | "contributor" | "genre" | "user" | "entitlement" | "subscription" | "plan" | "order" | "settings" | "security";
   targetId?: string | null;
   summary: string;
   details?: Record<string, unknown>;

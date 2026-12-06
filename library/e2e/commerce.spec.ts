@@ -2,7 +2,7 @@ import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import { resetRateLimits } from "./db";
-import { E2E_ADMIN_FILE } from "./global-setup";
+import { signInAdmin } from "./admin-auth";
 
 /*
  * Stage 7 with the local payment sandbox (enabled for the browser tests in
@@ -81,12 +81,7 @@ test.describe("sandbox commerce", () => {
     // The admin sees the order and refunds it; the refund is confirmed and logged.
     const adminCtx = await browser.newContext();
     const admin = await adminCtx.newPage();
-    const creds = JSON.parse(await readFile(E2E_ADMIN_FILE, "utf8")) as { email: string; password: string };
-    await admin.goto("/sign-in");
-    await admin.getByLabel("Email").fill(creds.email);
-    await admin.getByLabel("Password", { exact: true }).fill(creds.password);
-    await admin.getByRole("button", { name: "Sign in" }).click();
-    await expect(admin).toHaveURL(/\/library/);
+    await signInAdmin(admin);
     await admin.goto("/admin/orders?status=paid");
     await admin.getByTestId("orders-table").getByRole("row").filter({ hasText: email }).getByRole("link").first().click();
     await expect(admin.getByTestId("order-status")).toContainText("paid");

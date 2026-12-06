@@ -1,11 +1,15 @@
 import "server-only";
 import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
+import { APIError, createAuthMiddleware, getSessionFromCtx } from "better-auth/api";
 import { nextCookies } from "better-auth/next-js";
+import { twoFactor } from "better-auth/plugins";
+import { passkey } from "@better-auth/passkey";
 import { db } from "@/server/db/client";
 import * as schema from "@/server/db/schema";
 import { isLocalDeployment, sendEmail } from "@/server/email";
 import { existingAccountMessage, passwordChangedMessage, resetPasswordMessage, verifyEmailMessage } from "@/server/email/templates";
+import { recordSecurityEvent, type SecurityEventType } from "@/server/security/events";
 import { hashPassword, PASSWORD_MAX, PASSWORD_MIN, verifyPassword } from "./password";
 
 const appUrl = process.env.BETTER_AUTH_URL || process.env.APP_URL || "http://localhost:3000";
@@ -16,8 +20,40 @@ if (process.env.NODE_ENV === "production" && !isLocalDeployment(appUrl) && !secu
   throw new Error("BETTER_AUTH_URL / APP_URL must be an https:// URL in production");
 }
 
+/** Sign-in steps that prove a second factor; sessions they create are marked. */
+export const SECOND_FACTOR_PATHS = new Set(["/two-factor/verify-totp", "/two-factor/verify-backup-code", "/passkey/verify-authentication"]);
+
+const SUCCESS_EVENTS: Record<string, SecurityEventType | ((signedIn: boolean) => SecurityEventType)> = {
+  "/sign-in/email": "sign_in.password",
+  "/two-factor/verify-totp": (hadSession) => (hadSession ? "two_factor.verified" : "sign_in.second_factor"),
+  "/two-factor/verify-backup-code": "sign_in.backup_code",
+  "/two-factor/disable": "two_factor.disabled",
+  "/two-factor/generate-backup-codes": "backup_codes.regenerated",
+  "/passkey/verify-registration": "passkey.added",
+  "/passkey/delete-passkey": "passkey.removed",
+  "/passkey/verify-authentication": "sign_in.passkey",
+  "/change-password": "password.changed",
+};
+
+/** How recent a sign-in must be to add a passkey when two-step verification is off. */
+export const RECENT_SIGN_IN_MS = 60 * 60 * 1000;
+
+export function passkeyRegistrationAllowed(
+  current: { user: Record<string, unknown>; session: { createdAt: Date | string } & Record<string, unknown> },
+  now: Date,
+): boolean {
+  if (current.session.secondFactorAt) return true;
+  if (current.user.twoFactorEnabled === true) return false;
+  return now.getTime() - new Date(current.session.createdAt).getTime() <= RECENT_SIGN_IN_MS;
+}
+
+const rpOrigin = new URL(appUrl).origin;
+const rpID = new URL(appUrl).hostname;
+
 /**
- * Authentication and sessions (Better Auth). Email + password only; no social providers.
+ * Authentication and sessions (Better Auth). Email + password, with optional TOTP
+ * two-step verification (required for administrators) and passkeys / FIDO2 security keys.
+ * No social providers.
  * Sessions are stored in Postgres and checked on every request (no cookie cache), so
  * signing out or revoking a session takes effect immediately.
  */
@@ -48,6 +84,9 @@ export const auth = betterAuth({
     updateAge: 60 * 60 * 24,
     freshAge: 60 * 60,
     cookieCache: { enabled: false },
+    additionalFields: {
+      secondFactorAt: { type: "date", required: false, input: false },
+    },
   },
   account: {
     modelName: "authAccounts",
@@ -72,6 +111,7 @@ export const auth = betterAuth({
       await sendEmail(resetPasswordMessage(user.email, user.name, url));
     },
     async onPasswordReset({ user }) {
+      await recordSecurityEvent(user.id, "password.reset");
       await sendEmail(passwordChangedMessage(user.email, user.name));
     },
     async onExistingUserSignUp({ user }) {
@@ -100,6 +140,8 @@ export const auth = betterAuth({
       "/reset-password": { window: 15 * 60, max: 10 },
       "/send-verification-email": { window: 15 * 60, max: 5 },
       "/change-password": { window: 15 * 60, max: 10 },
+      "/two-factor/*": { window: 60, max: 10 },
+      "/passkey/*": { window: 60, max: 20 },
     },
   },
   advanced: {
@@ -115,7 +157,72 @@ export const auth = betterAuth({
   // Profile changes go through our own validated server actions; account deletion and
   // email changes need a support process first (purchases are tied to the account).
   disabledPaths: ["/delete-user", "/change-email", "/update-user"],
-  plugins: [nextCookies()],
+  databaseHooks: {
+    session: {
+      create: {
+        // Record that this session was created by passing a second factor. Only these
+        // server endpoints can do so; nothing a client sends sets the field.
+        async before(session, ctx) {
+          return { data: { ...session, secondFactorAt: ctx?.path && SECOND_FACTOR_PATHS.has(ctx.path) ? new Date() : null } };
+        },
+      },
+    },
+  },
+  hooks: {
+    before: createAuthMiddleware(async (ctx) => {
+      // Administrators must keep two-step verification on.
+      if (ctx.path === "/two-factor/disable") {
+        const current = await getSessionFromCtx(ctx);
+        if ((current?.user as { role?: string } | undefined)?.role === "admin") {
+          throw new APIError("FORBIDDEN", { message: "Administrators must keep two-step verification turned on.", code: "ADMIN_REQUIRES_TWO_FACTOR" });
+        }
+      }
+      // A new passkey is a new way into the account, so a stolen or old session must not be
+      // able to add one: the session has to have passed two-step verification (when it is on)
+      // or be recent, and registration never signs anyone in by itself.
+      if (ctx.path === "/passkey/generate-register-options" || ctx.path === "/passkey/verify-registration") {
+        if ((ctx.body as { createSession?: unknown } | undefined)?.createSession) {
+          throw new APIError("BAD_REQUEST", { message: "Not allowed.", code: "PASSKEY_CREATE_SESSION_REFUSED" });
+        }
+        const current = await getSessionFromCtx(ctx);
+        if (!current) throw new APIError("UNAUTHORIZED", { message: "Sign in first.", code: "SESSION_REQUIRED" });
+        if (!passkeyRegistrationAllowed(current, new Date())) {
+          throw new APIError("FORBIDDEN", { message: "For your security, sign in again before adding a passkey.", code: "RECENT_SIGN_IN_REQUIRED" });
+        }
+      }
+    }),
+    after: createAuthMiddleware(async (ctx) => {
+      const rule = SUCCESS_EVENTS[ctx.path];
+      if (!rule) return;
+      const returned = ctx.context.returned;
+      if (!returned || returned instanceof Error || (returned as { twoFactorRedirect?: boolean }).twoFactorRedirect) return;
+      const hadSession = Boolean(ctx.context.session);
+      const userId = ctx.context.newSession?.user.id ?? ctx.context.session?.user.id;
+      if (!userId) return;
+      const type = typeof rule === "function" ? rule(hadSession) : rule;
+      await recordSecurityEvent(userId, type, { ip: ctx.request?.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? null, userAgent: ctx.request?.headers.get("user-agent") ?? null });
+    }),
+  },
+  plugins: [
+    twoFactor({
+      issuer: "Lantern & Leaf",
+      twoFactorTable: "twoFactors",
+      // Standard RFC 6238 codes (6 digits, 30 s): any authenticator app works.
+      totpOptions: { digits: 6, period: 30 },
+      backupCodeOptions: { amount: 10, length: 10, storeBackupCodes: "encrypted" },
+      accountLockout: { enabled: true, maxFailedAttempts: 10, durationSeconds: 15 * 60 },
+    }),
+    passkey({
+      rpID,
+      rpName: "Lantern & Leaf",
+      origin: rpOrigin,
+      // Every passkey use must unlock with the device's PIN, fingerprint or face (checked by
+      // the authenticator; nothing biometric reaches us). Security keys are allowed.
+      authenticatorSelection: { userVerification: "required", residentKey: "preferred" },
+      schema: { passkey: { modelName: "passkeys" } },
+    }),
+    nextCookies(),
+  ],
 });
 
 export type Session = typeof auth.$Infer.Session;

@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { recentAudit } from "@/server/admin/audit";
-import { adminGetBook, describePreview, publishProblems } from "@/server/admin/books";
+import { adminGetBook, bookStatusImpact, describePreview, publishProblems } from "@/server/admin/books";
 import { listContributors, listGenresWithCounts } from "@/server/admin/catalog";
 import { requireAdminPage } from "@/server/admin/guard";
 import { saveBookCreditsAction, saveBookPreviewAction } from "../../actions";
@@ -138,7 +138,7 @@ export default async function EditBook(props: PageProps<"/admin/books/[bookId]">
                 </ul>
               </div>
             ) : null}
-            <StatusButtons bookId={book.id} status={book.status} />
+            <StatusButtons bookId={book.id} status={book.status} impact={await bookStatusImpact(book.id)} />
             <div className="mt-4 grid gap-1 text-sm">
               {files.length ? (
                 <Link href={`/read/${book.slug}`} className="font-medium underline-offset-2 hover:underline">

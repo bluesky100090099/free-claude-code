@@ -7,6 +7,7 @@ import { requireAdminPage } from "@/server/admin/guard";
 import { listPlans } from "@/server/admin/members";
 import { db } from "@/server/db/client";
 import { books } from "@/server/db/schema";
+import { getStoreSettings } from "@/server/settings/store";
 import { PlanForm } from "./PlanForm";
 
 export const metadata = { title: "Memberships" };
@@ -16,7 +17,7 @@ const SUB_FILTERS = [["", "All"], ["active", "Active"], ["past_due", "Payment ov
 export default async function Memberships(props: PageProps<"/admin/memberships">) {
   await requireAdminPage("/admin/memberships");
   const q = await props.searchParams;
-  const [plans, bookList, members] = await Promise.all([listPlans(), db.select({ id: books.id, title: books.title }).from(books).where(ne(books.status, "archived")).orderBy(asc(books.title)), listMemberships({ status: typeof q.status === "string" ? q.status : undefined, page: Number(q.page) || 1 })]);
+  const [plans, bookList, members, store] = await Promise.all([listPlans(), db.select({ id: books.id, title: books.title }).from(books).where(ne(books.status, "archived")).orderBy(asc(books.title)), listMemberships({ status: typeof q.status === "string" ? q.status : undefined, page: Number(q.page) || 1 }), getStoreSettings()]);
   return (
     <div className="grid gap-6">
       <div>
@@ -91,7 +92,7 @@ export default async function Memberships(props: PageProps<"/admin/memberships">
       ))}
       <section className="card p-5" aria-labelledby="new-plan-h">
         <h2 id="new-plan-h" className="mb-3 text-lg font-semibold">New plan</h2>
-        <PlanForm books={bookList} />
+        <PlanForm books={bookList} defaultCurrency={store.defaultCurrency} />
       </section>
     </div>
   );

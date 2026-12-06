@@ -34,6 +34,14 @@ export default async function AccountPage() {
         <p className="mt-4 text-sm text-muted">To change the email address on your account, contact us: your purchases are linked to it.</p>
       </section>
 
+      <section aria-labelledby="security-h" className="card mt-6 p-6">
+        <h2 id="security-h" className="text-2xl text-ink">Sign-in and security</h2>
+        <p className="mt-2 text-sm text-ink-soft">
+          Two-step verification: <strong className="text-ink" data-testid="account-2fa-status">{viewer.twoFactorEnabled ? "on" : "off"}</strong>.{" "}
+          <Link href="/account/security" className="font-medium text-ink underline-offset-2 hover:underline">Manage two-step verification, passkeys and security keys</Link>
+        </p>
+      </section>
+
       <section aria-labelledby="password-h" className="card mt-6 p-6">
         <h2 id="password-h" className="text-2xl text-ink">Password</h2>
         <div className="mt-4 max-w-md">
