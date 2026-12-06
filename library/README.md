@@ -55,13 +55,27 @@ configuration. To make someone an administrator:
 The database itself rejects any other change to `users.role` (trigger `users_role_guard`),
 and every grant, revoke and admin action is written to the activity log (`/admin/audit`).
 
+**Administrators must use two-step verification.** The admin area opens only for a session
+that was completed with an authenticator code, a backup code or a passkey; an administrator
+without two-step verification is sent to **Account → Security** to set it up first, and cannot
+turn it off. If an administrator loses every second factor, an operator with database access
+resets it after verifying their identity out of band (see docs/SECURITY.md):
+
+```bash
+npm run admin -- reset-2fa person@example.com            # readers
+npm run admin -- reset-2fa person@example.com --admin    # also for an administrator
+npm run admin -- reset-2fa person@example.com --passkeys # also remove their passkeys
+```
+
+This signs the account out everywhere, emails the account owner and is written to the activity log.
+
 ## Test checkout (local payment sandbox)
 
-Payments are off by default (`PAYMENTS_PROVIDER=none`): book pages say checkout isn't open.
+Payments are off by default (`PAYMENTS_PROVIDERS=none`): book pages say checkout isn't open.
 To try purchases and memberships locally, without real money, set these in `.env.local`:
 
 ```bash
-PAYMENTS_PROVIDER=sandbox
+PAYMENTS_PROVIDERS=sandbox
 SANDBOX_WEBHOOK_SECRET=...           # openssl rand -hex 32 (at least 32 characters)
 ```
 
@@ -73,6 +87,9 @@ Nothing unlocks from that page or the return page: a book or membership unlocks 
 the server processes the signed sandbox event (see ARCHITECTURE §11). The browser tests
 enable the sandbox with a fresh random secret on every run.
 
+Paddle and PayPal can be enabled alongside it (`PAYMENTS_PROVIDERS=sandbox,paddle,paypal`)
+with their **sandbox** keys; `PAYMENTS_MODE` stays `test`. See docs/PAYMENTS-SETUP.md.
+
 ## Production configuration
 
 A public production server refuses to serve requests (every request fails with 500 and the log names the missing settings, never their values) unless `APP_URL` and `BETTER_AUTH_URL` are
@@ -80,10 +97,13 @@ https, `BETTER_AUTH_SECRET` has at least 32 characters, `EMAIL_DRIVER=resend` wi
 `RESEND_API_KEY` and `EMAIL_FROM` set, and `SEED_ADMIN_PASSWORD` is absent. The development
 email drivers (`log`, `file`, `memory`) refuse to send in production. If Resend rejects a
 message, sign-up fails with a generic error, no session is created and the link is not leaked (tested).
-`PAYMENTS_PROVIDER` must be `none` in production until a real provider is added (Stage 8);
-the sandbox and unknown provider names are refused.
+In production the sandbox and unknown provider names are refused; an enabled Paddle or PayPal
+must have all its keys; `PAYMENTS_MODE=live` additionally needs `PAYMENTS_LIVE_APPROVED=true`,
+which only the owner sets, after the steps in docs/PAYMENTS-SETUP.md. Without it, real
+providers stay on their sandbox APIs. Admin → Settings shows a "Before taking real payments"
+checklist; passing it does not by itself mean the site is ready to launch.
 
-## What works today (Stages 1–7)
+## What works today (Stages 1–8)
 
 - **Homepage**: interactive 3D reading room (React Three Fiber) with featured books you can click,
   plus featured books, new releases, collections, popular books and search.
@@ -149,10 +169,24 @@ the sandbox and unknown provider names are refused.
   refunds (logged, and they revoke access), and sales totals with test activity shown apart
   from real income. Admins cannot mark anything as paid.
 
+- **Payment providers** (Stage 8, sandbox/test mode only): Paddle Billing (books and
+  monthly memberships; its checkout can offer cards, PayPal, Apple Pay and Google Pay where
+  Paddle supports them) and PayPal Checkout (books only). Each is enabled separately; when more
+  than one is available the reader chooses. Access is granted only by the provider's signed
+  webhook, checked against order, amount and currency, processed once. Refunds and membership
+  cancellation go through the provider; access ends when its webhook confirms.
+- **Account security** (Stage 8): authenticator-app codes (TOTP, works with Authy, Bitwarden,
+  Google Authenticator, 1Password and others), 10 single-use backup codes, passkeys and FIDO2
+  security keys (several allowed), a security activity list, and a recovery help page.
+  Biometrics never leave the reader's device. Mandatory for administrators.
+- **Security headers**: per-request nonce Content-Security-Policy, HSTS in production,
+  frame-ancestors none, no `x-powered-by`.
+
 ## Not built yet
 
-Real payment provider (8; the sandbox stands in until the owner chooses one), deployment
-hardening and S3 storage (9).
+Live payments (need the owner's merchant verification and approval), S3/object storage,
+hosting and deployment (Stage 9), email receipts/invoices, coupons, tax handling beyond what
+Paddle does as merchant of record.
 
 ## Sample content
 

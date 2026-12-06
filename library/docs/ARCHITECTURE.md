@@ -523,3 +523,41 @@ machine.
 - **Archive/unpublish warning:** the admin status form does not yet say how many members
   would lose access to a book. Readers who bought a book keep reading and downloading it
   after it is archived; nobody new can buy it.
+
+## 12. Stage 8: real providers, account security, launch checks
+
+### Payment providers
+
+- `server/payments/config.ts` reads `PAYMENTS_PROVIDERS` (comma list), `PAYMENTS_MODE`
+  (`test`/`live`) and `PAYMENTS_LIVE_APPROVED` on every request. A provider is active only if
+  it is listed, has every key (`PROVIDER_ENV`) and — in live mode — the owner's approval flag
+  is set. The sandbox is additionally refused in live mode.
+- `provider.ts` adds `capabilities` (one-time, subscriptions, currencies, methods) and
+  `resumeUrl`. `registry.ts` returns the providers that can take a given purchase on this
+  host; `checkout.ts` checks capability and currency before creating an order.
+- `paddle.ts`: non-catalog transactions with `custom_data.order_id`/`subscription_id`,
+  Paddle.js overlay at `/checkout/paddle?_ptxn=` (the reader must own the pending order),
+  signature check with a 30 s tolerance, events mapped to the same internal events as the
+  sandbox, refunds via a full-refund adjustment, cancellation at the end of the billing period.
+  Memberships store Paddle's subscription id in `subscriptions.provider_subscription_ref`
+  (migration 0008; the billing trigger protects it like the other paid fields).
+- `paypal.ts`: Orders v2 (one-time only), capture on return, access only after
+  `PAYMENT.CAPTURE.COMPLETED` verified by PayPal's API, refunds through the capture.
+- Webhooks that are genuine but irrelevant return `200 {outcome:"ignored"}` so providers don't retry.
+- The admin refund action now returns “requested” for real providers: access ends when the
+  provider's refund webhook arrives.
+
+### Account security
+
+- Better Auth `twoFactor` (TOTP + encrypted backup codes, lockout after 10 failures) and
+  `@better-auth/passkey` (user verification required). Session column `second_factor_at`
+  records a completed second step; the admin guard requires it. Details in docs/SECURITY.md.
+- `security_events` keeps an account-level history; `npm run admin -- reset-2fa` is the
+  operator recovery path.
+
+### Launch checks
+
+- `proxy.ts` sets a per-request nonce CSP; `next.config.ts` adds HSTS in production.
+- `server/admin/launch.ts` builds the “Before taking real payments” checklist on Admin →
+  Settings from the configuration and the catalogue; items only the owner can do are marked
+  “You”. It is a checklist, not a launch approval.
