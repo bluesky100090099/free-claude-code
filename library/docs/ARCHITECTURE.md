@@ -368,3 +368,112 @@ entry and a logged change always happened). Shown at `/admin/audit` and on each 
   (the application never updates or deletes it) but not enforced by a database permission.
 - A production instance that fails its configuration check stays up and returns 500 for every
   request (Next.js behaviour when instrumentation throws), rather than exiting.
+
+## 11. Stage 7: purchases, memberships and downloads (design, written before implementation)
+
+Approved scope: single-book purchases, memberships, downloads, admin orders/memberships,
+sandbox refunds and sales totals. **No real payment provider, no live payments, no real
+credentials.** The only payment implementation is a local test sandbox.
+
+### Payment layer (replaceable for Stage 8)
+
+`src/server/payments/` holds a `PaymentProvider` interface:
+
+- `createBookCheckout(order)` / `createMembershipCheckout(subscription)` → a URL to send the
+  reader to, and the provider's reference for the checkout.
+- `cancelMembershipAtPeriodEnd(subscription)`, `refundOrder(order)`: *requests* to the provider.
+  They change nothing in our database themselves.
+- `verifyWebhook(request)` → provider-neutral events, or a rejection.
+
+Provider-neutral events (`checkout.paid`, `checkout.failed`, `checkout.canceled`,
+`order.refunded`, `membership.activated`, `membership.renewed`, `membership.payment_failed`,
+`membership.cancel_scheduled`, `membership.ended`) are applied by one provider-independent
+processor (`server/payments/process.ts`). **That processor is the only code that can mark an
+order paid or refunded, create a purchase entitlement, or activate, extend or end a paid
+membership.** A Stage 8 provider adds an adapter and a webhook route; the processor,
+entitlement rules and UI stay unchanged.
+
+`PAYMENTS_PROVIDER` selects the adapter: unset or `none` (default: no buy buttons, every
+checkout endpoint refuses, the UI keeps “Checkout isn’t open yet”) or `sandbox`.
+
+### Sandbox event signing
+
+- **Secret:** `SANDBOX_WEBHOOK_SECRET`, at least 32 random characters, from the environment
+  only (never committed; `.env.example` has an empty entry). Tests and browser tests generate
+  a fresh random secret per run. Without it, the sandbox refuses to enable.
+- **Envelope:** the JSON event body `{ id, type, created, data }`, where `id` is a random
+  `evt_sbx_<uuid>`, `created` is a Unix time, and `data` names the order or membership plus the
+  amount and currency.
+- **Signature header:** `Sandbox-Signature: t=<unix seconds>,v1=<hex>` where
+  `v1 = HMAC-SHA256(secret, "<t>.<raw request body>")`. This is the same construction Stripe
+  uses, so the verification path is realistic.
+- **Verification** (`POST /api/payments/webhook/sandbox`, and the in-process delivery below):
+  1. The raw body is read once, before any JSON parsing.
+  2. The header is parsed; `t` must be within 5 minutes of the server clock.
+  3. The HMAC is recomputed and compared with `crypto.timingSafeEqual`. A missing, malformed,
+     expired or wrong signature → **400**, and nothing is recorded or changed.
+  4. **Replay protection:** the event id is inserted into `payment_events` (unique on
+     provider + event id) in the same transaction that applies the event. A repeated id changes
+     nothing and answers 200 (“already processed”).
+  5. **Consistency checks:** the order or membership must exist, belong to this provider, be in
+     a state that allows the transition, and the event's amount and currency must equal what we
+     recorded at checkout. A failed check records the event as `rejected` with the reason and
+     changes nothing else.
+- **Who emits events:** the sandbox checkout page's “Simulate successful payment / failed
+  payment / cancel” buttons, and the sandbox membership controls (renewal, failed renewal,
+  period end), call server actions. Each action checks that the signed-in reader owns that
+  checkout or membership, then the sandbox adapter builds the event, signs it with the secret
+  and delivers it **through the same webhook handler function the HTTP route uses** (a real
+  `Request` with the raw body and signature header). There is no second, unsigned path.
+- **The return page never unlocks anything.** `/checkout/return` only reads the order or
+  membership status from the database and says “confirmed”, “waiting”, “failed” or
+  “cancelled”.
+- **Database guard** (defence in depth, like the role guard): a trigger rejects setting an
+  order to `paid` or `refunded`, or activating, extending or reviving a non-manual
+  membership, unless the transaction has set `app.payment_event = 'processing'`. Only the
+  event processor sets it. No admin screen or action can mark anything paid. Manual
+  memberships from Stage 6 (provider `manual`) are complimentary grants with no payment and are
+  shown as such.
+
+### How the sandbox is kept local-only
+
+The sandbox is enabled only when **all** of these hold (`sandboxStatus()` in
+`server/payments/config.ts`, checked on every checkout, simulate and webhook request):
+
+1. `PAYMENTS_PROVIDER=sandbox`.
+2. `SANDBOX_WEBHOOK_SECRET` is set (32+ characters).
+3. `APP_URL` and `BETTER_AUTH_URL` are both local (`localhost`, `127.0.0.1`, `::1`).
+4. The `VERCEL` environment variable is not set (it is present on every Vercel deployment).
+5. The request itself arrived for a local host name (the `Host` header). This stops a local
+   server exposed through a tunnel or proxy from offering test checkout publicly.
+
+Otherwise every sandbox route answers 404, and checkout buttons aren't rendered. In addition,
+the production startup check refuses `PAYMENTS_PROVIDER=sandbox`, and any unknown value, on a
+public deployment, so such a server serves nothing. `NODE_ENV=production` on localhost (the
+browser tests run the production build) is allowed, because rules 3–5 still confine it to this
+machine.
+
+### Other rules decided for Stage 7
+
+- **Free books (price 0):** readable in full online by anyone, without an account. No
+  purchase or entitlement row is created. Downloads need sign-in and the book's download
+  settings. Archived free books are not readable (they are withdrawn from the store).
+- **Purchases:** one book per order, sign-in required. Refused for drafts, archived or
+  unpurchasable books, free books, and books the reader already owns. A second click reuses
+  the reader's pending order. Pending orders expire after 30 minutes. The price is captured
+  in the order when it is created.
+- **Memberships:** at most one live membership per reader. Membership checkout creates an
+  `incomplete` membership that grants nothing until `membership.activated`. The sandbox
+  period follows the plan's interval. Cancelling sets “cancel at period end”; access continues
+  until the period ends. A failed renewal gives the existing 3-day grace period.
+- **Refunds (admin, sandbox orders only):** the admin action asks the provider to refund,
+  is written to the admin activity log, and the resulting `order.refunded` event revokes the
+  purchase entitlement. The refund screen shows how many times the reader downloaded the book,
+  because **a downloaded copy cannot be revoked remotely**; the refund policy (owner action,
+  still open) must say so.
+- **Downloads:** `GET /api/read/[bookId]/download?format=epub|pdf`. Each request is
+  authorised with the signed-in session and `canDownload` (book's download settings, purchase,
+  grant, membership that allows downloads, or a free book). It is rate limited, streams the
+  private original with `Content-Disposition: attachment`, `Cache-Control: private, no-store`,
+  and records a `downloads` row. There is no stored or shareable link: the authorisation is
+  the session cookie plus the check on that request, which is stricter than a time-limited link.
