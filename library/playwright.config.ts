@@ -38,7 +38,7 @@ export default defineConfig({
       EMAIL_DRIVER: "file",
       EMAIL_FILE_DIR: E2E_EMAIL_DIR,
       // The local payment sandbox (test checkout, no real money); a fresh secret each run.
-      PAYMENTS_PROVIDER: "sandbox",
+      PAYMENTS_PROVIDERS: "sandbox",
       SANDBOX_WEBHOOK_SECRET: randomBytes(32).toString("hex"),
     },
   },

@@ -13,3 +13,5 @@ playwright-report
 coverage
 *.tsbuildinfo
 *.pem
+preview-screenshots
+backups

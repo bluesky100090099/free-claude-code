@@ -4,6 +4,15 @@ An immersive, seasonal 3D reading room plus a fast 2D bookstore, a protected ebo
 reader, purchases and memberships. See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the
 architecture, the security model, payment-provider options and the stage plan.
 
+## Preview on Windows (easiest)
+
+Docker Desktop is the only thing to install: see [`PREVIEW-WINDOWS.md`](PREVIEW-WINDOWS.md)
+(Arabic, step by step). `setup-windows.ps1` builds and starts the site with its own
+PostgreSQL, sample books and demo accounts at http://localhost:3000, reachable from this computer
+only, with the test payment sandbox. On any OS with Docker:
+`docker compose -f compose.preview.yml up -d --build`, then
+`docker compose -f compose.preview.yml exec app node scripts/preview/show.mjs` for the sign-in details.
+
 ## Run locally
 
 Requirements: Node 22+, PostgreSQL 14+.

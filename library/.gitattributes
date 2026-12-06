@@ -1,0 +1,8 @@
+# Keep Linux line endings for files used inside containers, even when the repository is
+# checked out on Windows (a CRLF Dockerfile or shell script breaks inside Linux).
+*.sh            text eol=lf
+*.mjs           text eol=lf
+Dockerfile*     text eol=lf
+*.yml           text eol=lf
+# PowerShell scripts for Windows.
+*.ps1           text eol=crlf

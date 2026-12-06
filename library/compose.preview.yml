@@ -1,0 +1,67 @@
+# Local preview of Lantern & Leaf: the website and its PostgreSQL database.
+# Started by setup-windows.ps1 / start-windows.ps1. Open http://localhost:3000.
+#
+# Safety:
+# - The site is published ONLY on 127.0.0.1 (this computer). Other devices and the internet
+#   can't reach it. PostgreSQL isn't published at all.
+# - Payments: the local test sandbox only (no real money, no card fields). Live payment
+#   providers are not configured and can't be enabled here.
+# - Secrets (auth secret, sandbox signing secret, demo passwords) are generated randomly
+#   on first start and kept in the "appdata" volume, never in files in this folder.
+name: lantern-leaf-preview
+
+services:
+  db:
+    image: postgres:16-bookworm
+    environment:
+      POSTGRES_USER: library
+      POSTGRES_DB: library_preview
+      # Only reachable from inside the app container (no port is published): a fixed
+      # local-only password is enough here.
+      POSTGRES_PASSWORD: preview_only_local
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    # The app shares this container's network, so the site's port is published here.
+    ports:
+      - "127.0.0.1:3000:3000"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U library -d library_preview"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    restart: "no"
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile.preview
+    image: lantern-leaf-preview:local
+    # Same network as the database: the app reaches it on localhost, which the sample-data
+    # scripts require (they refuse any non-local database).
+    network_mode: "service:db"
+    depends_on:
+      db:
+        condition: service_healthy
+    init: true
+    environment:
+      DATABASE_URL: postgres://library:preview_only_local@localhost:5432/library_preview
+      APP_URL: http://localhost:3000
+      BETTER_AUTH_URL: http://localhost:3000
+      # Emails (sign-up confirmation, password reset, receipts) are printed to the app log,
+      # never sent. emails-windows.ps1 shows the links.
+      EMAIL_DRIVER: log
+      STORAGE_DRIVER: local
+      STORAGE_LOCAL_DIR: /data/storage
+      # Test checkout only. "PAYMENTS_PROVIDERS" (plural) is the setting the code reads
+      # (src/server/payments/config.ts); the sandbox also refuses to run unless the site's
+      # URL and the request's host are local.
+      PAYMENTS_PROVIDERS: sandbox
+      PAYMENTS_MODE: test
+    volumes:
+      - appdata:/data
+    stop_grace_period: 20s
+    restart: "no"
+
+volumes:
+  pgdata:
+  appdata:
