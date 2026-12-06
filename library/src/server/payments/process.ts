@@ -96,7 +96,10 @@ async function applyMembership(tx: Tx, provider: string, d: PaymentEnvelope["dat
   if (!("subscriptionId" in d)) return reject("unknown_event");
   const [sub] = await tx.select().from(subscriptions).where(eq(subscriptions.id, d.subscriptionId)).for("update");
   if (!sub) return reject("membership_not_found");
-  if (sub.provider !== provider || sub.providerRef !== d.ref) return reject("membership_reference_mismatch");
+  // The checkout reference, or (after activation) the provider's subscription id.
+  if (sub.provider !== provider || (sub.providerRef !== d.ref && (!sub.providerSubscriptionRef || sub.providerSubscriptionRef !== d.ref))) {
+    return reject("membership_reference_mismatch");
+  }
   const set = (v: Partial<typeof subscriptions.$inferInsert>) => tx.update(subscriptions).set({ ...v, updatedAt: now }).where(eq(subscriptions.id, sub.id));
   const live = ["active", "trialing", "past_due"].includes(sub.status);
 
@@ -107,7 +110,7 @@ async function applyMembership(tx: Tx, provider: string, d: PaymentEnvelope["dat
       const start = new Date(d.periodStart);
       const end = new Date(d.periodEnd);
       if (!(end > start)) return reject("invalid_period");
-      await set({ status: "active", currentPeriodStart: start, currentPeriodEnd: end, cancelAtPeriodEnd: false });
+      await set({ status: "active", currentPeriodStart: start, currentPeriodEnd: end, cancelAtPeriodEnd: false, ...(d.providerSubscriptionRef ? { providerSubscriptionRef: d.providerSubscriptionRef } : {}) });
       return;
     }
     case "membership.checkout_closed": {

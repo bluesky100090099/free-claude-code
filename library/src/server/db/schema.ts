@@ -520,6 +520,12 @@ export const subscriptions = pgTable(
     status: subscriptionStatus("status").notNull().default("incomplete"),
     provider: text("provider").notNull(),
     providerRef: text("provider_ref"),
+    /**
+     * The provider's own id for the recurring subscription, when it differs from the
+     * checkout reference (Paddle: the checkout is a transaction, renewals belong to a
+     * subscription). Set only by the activation payment event.
+     */
+    providerSubscriptionRef: text("provider_subscription_ref"),
     currentPeriodStart: timestamp("current_period_start", { withTimezone: true }),
     currentPeriodEnd: timestamp("current_period_end", { withTimezone: true }),
     cancelAtPeriodEnd: boolean("cancel_at_period_end").notNull().default(false),
@@ -531,6 +537,7 @@ export const subscriptions = pgTable(
   (t) => [
     index("subscriptions_user_idx").on(t.userId),
     uniqueIndex("subscriptions_provider_ref_idx").on(t.provider, t.providerRef),
+    uniqueIndex("subscriptions_provider_sub_ref_idx").on(t.provider, t.providerSubscriptionRef),
   ],
 );
 

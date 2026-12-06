@@ -4,6 +4,7 @@ import { notFound, redirect } from "next/navigation";
 import { formatDate, formatPrice } from "@/lib/format";
 import { getCurrentUser } from "@/server/auth/viewer";
 import { checkoutStatus } from "@/server/payments/checkout";
+import { liveApproved } from "@/server/payments/config";
 
 export const metadata: Metadata = { title: "Checkout status", robots: { index: false, follow: false } };
 
@@ -20,7 +21,7 @@ export default async function CheckoutReturnPage(props: PageProps<"/checkout/ret
   if (!viewer) redirect(`/sign-in?next=${encodeURIComponent(`/checkout/return?${order ? `order=${order}` : `membership=${membership ?? ""}`}`)}`);
   const s = await checkoutStatus(viewer.id, { order, membership });
   if (!s) notFound();
-  const test = s.provider === "sandbox";
+  const test = s.provider === "sandbox" || (s.provider !== "manual" && !liveApproved());
 
   let heading: string;
   let body: React.ReactNode;
@@ -32,6 +33,16 @@ export default async function CheckoutReturnPage(props: PageProps<"/checkout/ret
         body = <>“{s.title}” is in your library now and is yours to keep.</>;
         break;
       case "pending":
+        if (q.canceled === "1") {
+          heading = "Checkout not finished";
+          body = <>You left the payment page, so nothing was charged. You can start again from the book page.</>;
+          break;
+        }
+        if (q.problem === "capture") {
+          heading = "We couldn’t confirm the payment yet";
+          body = <>The payment provider didn’t complete the payment. If you were charged, the book unlocks automatically once it’s confirmed; otherwise nothing was taken.</>;
+          break;
+        }
         heading = "Waiting for payment confirmation";
         body = <>The book unlocks as soon as the payment is confirmed. This page updates by itself.</>;
         waiting = true;
@@ -72,7 +83,7 @@ export default async function CheckoutReturnPage(props: PageProps<"/checkout/ret
       {waiting ? <meta httpEquiv="refresh" content="3" /> : null}
       {test ? (
         <p className="mb-4 rounded-xl bg-parchment px-3 py-2 text-sm" data-testid="sandbox-note">
-          Test checkout (sandbox): no real money was involved.
+          Test checkout ({s.provider} sandbox): no real money was involved.
         </p>
       ) : null}
       <section className="card p-6" aria-labelledby="ret-title">

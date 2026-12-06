@@ -14,7 +14,7 @@ import { loadReadingContext } from "@/server/content/access";
 import { readerInfo, type ReaderInfo } from "@/server/content/reader-info";
 import { canDownload } from "@/domain/entitlements";
 import { plansCoveringBook } from "@/server/payments/plans";
-import { checkoutMode } from "@/server/payments/request";
+import { checkoutMode, paymentChoices, type PaymentChoice } from "@/server/payments/request";
 import { ActionButton } from "@/app/(site)/checkout/ActionButton";
 import { buyBookAction, joinPlanAction } from "@/app/(site)/checkout/actions";
 
@@ -40,12 +40,13 @@ export default async function BookPage(props: PageProps<"/books/[slug]">) {
   const { row, detail } = found;
 
   const viewer = await getCurrentUser();
-  const [rc, related, plans, saved, mode] = await Promise.all([
+  const [rc, related, plans, saved, mode, choices] = await Promise.all([
     loadReadingContext(row.id, viewer?.id ?? null),
     relatedBooks(row.id, 4),
     plansCoveringBook(row),
     viewer ? isSaved(viewer.id, row.id) : false,
     checkoutMode(),
+    paymentChoices(),
   ]);
   const now = new Date();
   const downloadable = (["epub", "pdf"] as const)
@@ -174,7 +175,15 @@ export default async function BookPage(props: PageProps<"/books/[slug]">) {
                 </p>
               )}
               <DownloadOptions bookId={detail.id} slug={detail.slug} items={downloadable} free={detail.priceCents === 0} />
-              <BuyingOptions detail={detail} plan={plan} info={info} mode={mode} signedIn={Boolean(viewer)} />
+              <BuyingOptions
+                detail={detail}
+                plan={plan}
+                info={info}
+                mode={mode}
+                signedIn={Boolean(viewer)}
+                buyChoices={choices.book(detail.currency)}
+                joinChoices={plan ? choices.membership(plan.currency) : []}
+              />
             </div>
           </aside>
         </div>
@@ -300,12 +309,16 @@ function BuyingOptions({
   info,
   mode,
   signedIn,
+  buyChoices,
+  joinChoices,
 }: {
   detail: { id: string; slug: string; purchasable: boolean; priceCents: number; currency: string; subscriptionEligible: boolean };
   plan: { id: string; name: string; priceCents: number; currency: string; interval: string } | null;
   info: ReaderInfo | null;
   mode: "closed" | "test" | "live";
   signedIn: boolean;
+  buyChoices: PaymentChoice[];
+  joinChoices: PaymentChoice[];
 }) {
   if (info?.access.level === "full") return null;
   const open = mode !== "closed";
@@ -325,10 +338,12 @@ function BuyingOptions({
               <span className="font-display text-2xl">{formatPrice(detail.priceCents, detail.currency)}</span>
             </p>
             <p className="mt-1 text-muted">Yours to keep, with or without a membership.</p>
-            {open ? (
+            {open && buyChoices.length ? (
               <div className="mt-2">
-                <ActionButton action={buyBookAction} fields={{ bookId: detail.id, back }} label={buyLabel} testId="buy-form" />
+                <ActionButton action={buyBookAction} fields={{ bookId: detail.id, back }} label={buyLabel} testId="buy-form" choices={signedIn ? buyChoices : undefined} />
               </div>
+            ) : open ? (
+              <p className="mt-2 text-muted">No payment option accepts {detail.currency} yet.</p>
             ) : null}
           </li>
         ) : null}
@@ -341,10 +356,12 @@ function BuyingOptions({
               </span>
             </p>
             <p className="mt-1 text-muted">Read this and every included book online while your membership is active.</p>
-            {open ? (
+            {open && joinChoices.length ? (
               <div className="mt-2">
-                <ActionButton action={joinPlanAction} fields={{ planId: plan.id, back }} label={joinLabel} className="btn btn-secondary" testId="join-form" />
+                <ActionButton action={joinPlanAction} fields={{ planId: plan.id, back }} label={joinLabel} className="btn btn-secondary" testId="join-form" choices={signedIn ? joinChoices : undefined} />
               </div>
+            ) : open ? (
+              <p className="mt-2 text-muted">Memberships can’t be paid with the payment options available right now.</p>
             ) : null}
           </li>
         ) : (
@@ -357,7 +374,7 @@ function BuyingOptions({
         </p>
       ) : mode === "test" ? (
         <p className="mt-4 rounded-xl bg-parchment px-3 py-2 text-sm" data-testid="test-checkout-note">
-          Test mode: checkout uses the local sandbox. No real payment is taken.
+          Test mode: checkout uses a payment sandbox. No real payment is taken.
         </p>
       ) : null}
     </section>

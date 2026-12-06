@@ -22,6 +22,11 @@ async function signedIn(back: string) {
   return viewer;
 }
 
+const providerField = (form: FormData) => {
+  const v = form.get("provider");
+  return typeof v === "string" && /^[a-z]{2,20}$/.test(v) ? v : null;
+};
+
 /** Run a checkout step; reader-facing problems become an inline message. */
 async function attempt<T>(fn: () => Promise<T>): Promise<{ ok: true; value: T } | { ok: false; state: CheckoutState }> {
   try {
@@ -35,7 +40,7 @@ async function attempt<T>(fn: () => Promise<T>): Promise<{ ok: true; value: T } 
 export async function buyBookAction(_: CheckoutState, form: FormData): Promise<CheckoutState> {
   const back = safeReturnPath(form.get("back"));
   const viewer = await signedIn(back);
-  const r = await attempt(async () => startBookCheckout(viewer.id, String(form.get("bookId") ?? ""), await requestHost()));
+  const r = await attempt(async () => startBookCheckout(viewer.id, String(form.get("bookId") ?? ""), await requestHost(), new Date(), providerField(form)));
   if (!r.ok) return r.state;
   redirect(r.value.url);
 }
@@ -43,7 +48,7 @@ export async function buyBookAction(_: CheckoutState, form: FormData): Promise<C
 export async function joinPlanAction(_: CheckoutState, form: FormData): Promise<CheckoutState> {
   const back = safeReturnPath(form.get("back"));
   const viewer = await signedIn(back);
-  const r = await attempt(async () => startMembershipCheckout(viewer.id, String(form.get("planId") ?? ""), await requestHost()));
+  const r = await attempt(async () => startMembershipCheckout(viewer.id, String(form.get("planId") ?? ""), await requestHost(), new Date(), providerField(form)));
   if (!r.ok) return r.state;
   redirect(r.value.url);
 }

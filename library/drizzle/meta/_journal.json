@@ -57,6 +57,13 @@
       "when": 1796554652351,
       "tag": "0007_mfa",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1796555526070,
+      "tag": "0008_provider_subscription_ref",
+      "breakpoints": true
     }
   ]
 }

@@ -17,6 +17,8 @@ export async function receiveWebhook(providerId: string, req: Request): Promise<
   if (req.method !== "POST") return reply(405, { error: "method_not_allowed" });
   const verified = await provider.verifyWebhook(req);
   if (!verified.ok) return reply(verified.status, { error: verified.reason });
+  // Genuine but irrelevant notifications are acknowledged so the provider stops retrying.
+  if ("ignore" in verified) return reply(200, { outcome: "ignored", reason: verified.ignore });
   const result = await applyPaymentEvent(provider.id, verified.envelope);
   return reply(200, result);
 }

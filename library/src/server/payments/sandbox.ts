@@ -41,6 +41,8 @@ export const sandboxProvider: PaymentProvider = {
   id: "sandbox",
   label: "Test payment (sandbox): no real money",
   isTest: true,
+  capabilities: { oneTime: true, subscriptions: true, currencies: null, methods: "Test buttons only (no card, no money)" },
+  resumeUrl: (ref) => `/checkout/sandbox/${ref}`,
   async createBookCheckout() {
     const providerRef = `cs_sbx_${randomUUID()}`;
     return { providerRef, url: `/checkout/sandbox/${providerRef}` };

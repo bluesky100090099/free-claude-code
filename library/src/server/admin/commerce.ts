@@ -2,7 +2,7 @@ import "server-only";
 import { and, count, desc, eq, gte, inArray, or, sql, type SQL } from "drizzle-orm";
 import { db } from "@/server/db/client";
 import { books, downloads, orderItems, orders, paymentEvents, subscriptionPlans, subscriptions, users } from "@/server/db/schema";
-import { providerFor } from "@/server/payments/registry";
+import { enabledProvider } from "@/server/payments/registry";
 import { audit } from "./audit";
 import { AdminInputError } from "./errors";
 import type { Admin } from "./guard";
@@ -67,13 +67,13 @@ export async function orderDetail(orderId: string) {
  * Ask the provider to refund a paid order. The order changes only when the provider's
  * refund event is verified and applied; the request and its result are both logged.
  */
-export async function refundOrder(admin: Admin, orderId: string, ctx: { ip?: string | null; host: string | null }) {
+export async function refundOrder(admin: Admin, orderId: string, ctx: { ip?: string | null; host: string | null }): Promise<"refunded" | "requested"> {
   const d = await orderDetail(orderId);
   if (!d) throw new AdminInputError("Order not found.");
   const o = d.order;
   if (o.status !== "paid") throw new AdminInputError(`Only paid orders can be refunded (this one is ${o.status}).`);
-  const provider = providerFor(ctx.host);
-  if (!provider || provider.id !== o.provider || !o.providerRef) {
+  const provider = enabledProvider(o.provider, ctx.host);
+  if (!provider || !o.providerRef) {
     throw new AdminInputError(o.provider === "sandbox" ? "Test refunds only work on the local development server." : "Refunds for this payment provider aren’t available here yet.");
   }
   const title = d.items.map((i) => i.title).join(", ");
@@ -85,18 +85,22 @@ export async function refundOrder(admin: Admin, orderId: string, ctx: { ip?: str
   }
   const [after] = await db.select({ status: orders.status }).from(orders).where(eq(orders.id, o.id));
   const done = after?.status === "refunded";
+  // Real providers confirm refunds later, by webhook; access ends only then.
+  const requested = !done && result.outcome === "requested";
   await audit(
     admin,
     {
-      action: done ? "order.refunded" : "order.refund_failed",
+      action: done ? "order.refunded" : requested ? "order.refund_requested" : "order.refund_failed",
       targetType: "order",
       targetId: o.id,
-      summary: done ? `Refunded order for “${title}” (${d.email})` : `Refund failed for “${title}” (${d.email})`,
+      summary: done ? `Refunded order for “${title}” (${d.email})` : requested ? `Refund requested for “${title}” (${d.email})` : `Refund failed for “${title}” (${d.email})`,
       details: { provider: o.provider, totalCents: o.totalCents, currency: o.currency, result, downloadsBeforeRefund: d.downloads },
     },
     { ip: ctx.ip },
   );
+  if (requested) return "requested";
   if (!done) throw new AdminInputError(`The refund wasn’t confirmed (${result.reason ?? result.outcome}). Nothing changed.`);
+  return "refunded";
 }
 
 export async function listMemberships(opts: { status?: string; page?: number } = {}) {

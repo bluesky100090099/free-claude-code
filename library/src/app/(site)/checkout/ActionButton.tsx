@@ -11,6 +11,7 @@ export function ActionButton({
   pendingLabel = "One moment…",
   className = "btn btn-primary",
   testId,
+  choices,
 }: {
   action: (state: CheckoutState, form: FormData) => Promise<CheckoutState>;
   fields: Record<string, string>;
@@ -18,6 +19,8 @@ export function ActionButton({
   pendingLabel?: string;
   className?: string;
   testId?: string;
+  /** Payment options; a choice is shown when there is more than one. */
+  choices?: { id: string; label: string; methods: string }[];
 }) {
   const [state, formAction, pending] = useActionState(action, null);
   return (
@@ -25,6 +28,22 @@ export function ActionButton({
       {Object.entries(fields).map(([k, v]) => (
         <input key={k} type="hidden" name={k} value={v} />
       ))}
+      {choices && choices.length > 1 ? (
+        <fieldset className="mb-3 grid gap-2" data-testid="payment-choice">
+          <legend className="mb-1 text-sm font-medium">Pay with</legend>
+          {choices.map((c, i) => (
+            <label key={c.id} className="flex items-start gap-2 rounded-lg border border-line px-3 py-2 text-sm">
+              <input type="radio" name="provider" value={c.id} defaultChecked={i === 0} className="mt-1" />
+              <span>
+                <span className="font-medium text-ink">{c.label}</span>
+                <span className="block text-xs text-muted">{c.methods}</span>
+              </span>
+            </label>
+          ))}
+        </fieldset>
+      ) : choices?.length === 1 ? (
+        <input type="hidden" name="provider" value={choices[0].id} />
+      ) : null}
       <button type="submit" className={className} disabled={pending} aria-busy={pending}>
         {pending ? pendingLabel : label}
       </button>

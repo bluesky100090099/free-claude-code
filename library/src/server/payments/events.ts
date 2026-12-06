@@ -14,7 +14,7 @@ export const paymentEventData = z.discriminatedUnion("type", [
   z.object({ type: z.literal("checkout.failed"), orderId: uuid, ref: z.string() }),
   z.object({ type: z.literal("checkout.canceled"), orderId: uuid, ref: z.string() }),
   z.object({ type: z.literal("order.refunded"), orderId: uuid, ref: z.string(), ...money }),
-  z.object({ type: z.literal("membership.activated"), subscriptionId: uuid, ref: z.string(), ...money, periodStart: iso, periodEnd: iso }),
+  z.object({ type: z.literal("membership.activated"), subscriptionId: uuid, ref: z.string(), ...money, periodStart: iso, periodEnd: iso, providerSubscriptionRef: z.string().min(1).max(200).optional() }),
   z.object({ type: z.literal("membership.checkout_closed"), subscriptionId: uuid, ref: z.string(), reason: z.enum(["failed", "canceled"]) }),
   z.object({ type: z.literal("membership.renewed"), subscriptionId: uuid, ref: z.string(), ...money, periodEnd: iso }),
   z.object({ type: z.literal("membership.payment_failed"), subscriptionId: uuid, ref: z.string() }),

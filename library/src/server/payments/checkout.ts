@@ -5,7 +5,8 @@ import { isSubscriptionLive } from "@/domain/entitlements";
 import { db } from "@/server/db/client";
 import { books, entitlements, orderItems, orders, subscriptionPlans, subscriptions } from "@/server/db/schema";
 import { rateLimit } from "@/server/rate-limit";
-import { providerFor } from "./registry";
+import { enabledProvider, providerFor } from "./registry";
+import { supportsCurrency, type PaymentProvider } from "./provider";
 import { emitSandboxEvent } from "./sandbox";
 
 /** A reason checkout can't go ahead, worded for the reader. */
@@ -23,9 +24,12 @@ export async function expireStaleCheckouts(now = new Date()) {
     .where(and(eq(subscriptions.status, "incomplete"), lt(subscriptions.createdAt, new Date(now.getTime() - CHECKOUT_TTL_MS))));
 }
 
-function requireProvider(host: string | null) {
-  const provider = providerFor(host);
+function requireProvider(host: string | null, preferred: string | null | undefined, need: "oneTime" | "subscriptions", currency: string): PaymentProvider {
+  const provider = providerFor(host, preferred);
   if (!provider) throw new CheckoutError("Checkout isn’t open yet.");
+  if (preferred && provider.id !== preferred) throw new CheckoutError("That payment option isn’t available.");
+  if (!provider.capabilities[need]) throw new CheckoutError(need === "subscriptions" ? `Memberships can’t be paid with ${provider.id === "paypal" ? "PayPal directly" : "this option"}. Choose another payment option.` : "This payment option can’t be used for this purchase.");
+  if (!supportsCurrency(provider, currency)) throw new CheckoutError(`This payment option doesn’t accept ${currency}. Choose another payment option.`);
   return provider;
 }
 
@@ -46,10 +50,10 @@ export async function ownsBook(userId: string, bookId: string): Promise<boolean>
 }
 
 /** Start (or resume) buying one book. Returns where to send the reader. */
-export async function startBookCheckout(userId: string, bookId: string, host: string | null, now = new Date()): Promise<{ url: string; orderId: string }> {
-  const provider = requireProvider(host);
+export async function startBookCheckout(userId: string, bookId: string, host: string | null, now = new Date(), providerId?: string | null): Promise<{ url: string; orderId: string }> {
   const [book] = await db.select().from(books).where(eq(books.id, bookId));
   if (!book || book.status !== "published") throw new CheckoutError("This book isn’t available.");
+  const provider = requireProvider(host, providerId, "oneTime", book.currency);
   if (!book.purchasable) throw new CheckoutError("This book isn’t sold individually.");
   if (book.priceCents === 0) throw new CheckoutError("This book is free: you can read it without buying it.");
   if (await ownsBook(userId, bookId)) throw new CheckoutError("This book is already in your library.");
@@ -64,7 +68,12 @@ export async function startBookCheckout(userId: string, bookId: string, host: st
     .where(and(eq(orders.userId, userId), eq(orders.status, "pending"), eq(orders.provider, provider.id), eq(orderItems.bookId, bookId)))
     .orderBy(desc(orders.createdAt))
     .limit(1);
-  if (open?.ref) return { url: provider.id === "sandbox" ? `/checkout/sandbox/${open.ref}` : "/checkout/return?order=" + open.id, orderId: open.id };
+  if (open?.ref) {
+    const resume = provider.resumeUrl(open.ref);
+    if (resume) return { url: resume, orderId: open.id };
+    // This provider's checkout links can't be reopened: close the old attempt and start again.
+    await db.update(orders).set({ status: "canceled", updatedAt: now }).where(and(eq(orders.id, open.id), eq(orders.status, "pending")));
+  }
 
   const orderId = randomUUID();
   const session = await provider.createBookCheckout({ orderId, amountCents: book.priceCents, currency: book.currency, title: book.title });
@@ -94,10 +103,10 @@ export function liveMembership<T extends { status: (typeof subscriptions.$inferS
 }
 
 /** Start (or resume) a membership checkout. */
-export async function startMembershipCheckout(userId: string, planId: string, host: string | null, now = new Date()): Promise<{ url: string; subscriptionId: string }> {
-  const provider = requireProvider(host);
+export async function startMembershipCheckout(userId: string, planId: string, host: string | null, now = new Date(), providerId?: string | null): Promise<{ url: string; subscriptionId: string }> {
   const [plan] = await db.select().from(subscriptionPlans).where(eq(subscriptionPlans.id, planId));
   if (!plan || !plan.active) throw new CheckoutError("This membership plan isn’t available.");
+  const provider = requireProvider(host, providerId, "subscriptions", plan.currency);
   if (plan.priceCents <= 0) throw new CheckoutError("This membership plan has no price set.");
   await expireStaleCheckouts(now);
   const subs = await membershipsOf(userId);
@@ -105,10 +114,11 @@ export async function startMembershipCheckout(userId: string, planId: string, ho
   await limit(userId);
 
   const open = subs.find((s) => s.status === "incomplete" && s.planId === planId && s.provider === provider.id && s.providerRef);
-  if (open) return { url: `/checkout/sandbox/${open.providerRef}`, subscriptionId: open.id };
+  const resume = open?.providerRef ? provider.resumeUrl(open.providerRef) : null;
+  if (open && resume) return { url: resume, subscriptionId: open.id };
 
   const subscriptionId = randomUUID();
-  const session = await provider.createMembershipCheckout({ subscriptionId, amountCents: plan.priceCents, currency: plan.currency, planName: plan.name });
+  const session = await provider.createMembershipCheckout({ subscriptionId, amountCents: plan.priceCents, currency: plan.currency, planName: plan.name, interval: plan.interval, intervalCount: plan.intervalCount });
   await db.insert(subscriptions).values({
     id: subscriptionId,
     userId,
@@ -129,9 +139,13 @@ export async function cancelMembershipAtPeriodEnd(userId: string, subscriptionId
   if (sub.provider === "manual") throw new CheckoutError("This membership was given to you by the library and ends on its own.");
   if (!liveMembership([sub], now) || !["active", "trialing", "past_due"].includes(sub.status)) throw new CheckoutError("This membership isn’t active.");
   if (sub.cancelAtPeriodEnd) return;
-  const provider = providerFor(host);
-  if (!provider || provider.id !== sub.provider || !sub.providerRef) throw new CheckoutError("Membership changes aren’t available right now.");
-  await provider.requestCancelAtPeriodEnd({ id: sub.id, providerRef: sub.providerRef });
+  const provider = enabledProvider(sub.provider, host);
+  if (!provider || !sub.providerRef) throw new CheckoutError("Membership changes aren’t available right now.");
+  try {
+    await provider.requestCancelAtPeriodEnd({ id: sub.id, providerRef: sub.providerRef, providerSubscriptionRef: sub.providerSubscriptionRef });
+  } catch {
+    throw new CheckoutError("The payment provider couldn’t be reached. Please try again later.");
+  }
 }
 
 // ─── Sandbox test controls ─────────────────────────────────────────────────────────────
@@ -172,8 +186,8 @@ function addInterval(start: Date, interval: "month" | "year", count: number): Da
 
 /** Simulate the reader's choice on the sandbox checkout page by emitting a signed event. */
 export async function simulateSandboxCheckout(userId: string, ref: string, outcome: "success" | "failure" | "cancel", host: string | null, now = new Date()) {
-  const provider = providerFor(host);
-  if (!provider || provider.id !== "sandbox") throw new CheckoutError("Test checkout isn’t available.");
+  const provider = enabledProvider("sandbox", host);
+  if (!provider) throw new CheckoutError("Test checkout isn’t available.");
   const c = await sandboxCheckoutFor(userId, ref, now);
   if (!c) throw new CheckoutError("Checkout not found.");
   const open = c.kind === "order" ? c.status === "pending" : c.status === "incomplete";
@@ -203,8 +217,8 @@ export async function simulateSandboxCheckout(userId: string, ref: string, outco
 
 /** Sandbox stand-ins for what a real provider does on its own schedule. */
 export async function simulateSandboxMembership(userId: string, subscriptionId: string, action: "renew" | "fail" | "end", host: string | null, now = new Date()) {
-  const provider = providerFor(host);
-  if (!provider || provider.id !== "sandbox") throw new CheckoutError("Test controls aren’t available.");
+  const provider = enabledProvider("sandbox", host);
+  if (!provider) throw new CheckoutError("Test controls aren’t available.");
   const [sub] = await db
     .select({ s: subscriptions, interval: subscriptionPlans.interval, count: subscriptionPlans.intervalCount })
     .from(subscriptions)
