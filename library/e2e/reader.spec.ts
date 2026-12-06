@@ -26,9 +26,10 @@ test.describe("book detail page", () => {
     await expect(page.getByTestId("pdf-preview-summary")).toContainText("pages 1–11 of 21");
     await expect(page.getByRole("link", { name: "Read the preview" })).toHaveAttribute("href", `/read/${PDF_BOOK}?format=epub`);
     await expect(page.getByRole("link", { name: "PDF preview" })).toHaveAttribute("href", `/read/${PDF_BOOK}?format=pdf`);
-    await expect(page.getByRole("status").filter({ hasText: "Checkout isn’t open yet" })).toBeVisible();
-    // No checkout button pretends to work.
-    await expect(page.getByRole("button", { name: /buy|subscribe|checkout/i })).toHaveCount(0);
+    // The browser tests run with the local sandbox: checkout is labelled as a test, and a
+    // visitor is asked to sign in before buying.
+    await expect(page.getByTestId("test-checkout-note")).toContainText("No real payment is taken");
+    await expect(page.getByTestId("buy-form").getByRole("button", { name: "Sign in to buy" })).toBeVisible();
     await expect(page.getByRole("heading", { name: "You may also like" })).toBeVisible();
     const ld = JSON.parse((await page.locator('script[type="application/ld+json"]').textContent()) ?? "{}");
     expect(ld["@type"]).toBe("Book");

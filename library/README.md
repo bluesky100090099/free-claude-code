@@ -55,6 +55,24 @@ configuration. To make someone an administrator:
 The database itself rejects any other change to `users.role` (trigger `users_role_guard`),
 and every grant, revoke and admin action is written to the activity log (`/admin/audit`).
 
+## Test checkout (local payment sandbox)
+
+Payments are off by default (`PAYMENTS_PROVIDER=none`): book pages say checkout isn't open.
+To try purchases and memberships locally, without real money, set these in `.env.local`:
+
+```bash
+PAYMENTS_PROVIDER=sandbox
+SANDBOX_WEBHOOK_SECRET=...           # openssl rand -hex 32 (at least 32 characters)
+```
+
+The sandbox only runs when `APP_URL` and `BETTER_AUTH_URL` are local addresses, `VERCEL` is
+not set and the request arrives on a local host. Anywhere else it is switched off, and a
+public production server refuses to serve requests with it. Its checkout page is labelled as a test,
+has no card fields, and offers "Simulate successful payment / failed payment / cancel".
+Nothing unlocks from that page or the return page: a book or membership unlocks only when
+the server processes the signed sandbox event (see ARCHITECTURE §11). The browser tests
+enable the sandbox with a fresh random secret on every run.
+
 ## Production configuration
 
 A public production server refuses to serve requests (every request fails with 500 and the log names the missing settings, never their values) unless `APP_URL` and `BETTER_AUTH_URL` are
@@ -62,8 +80,10 @@ https, `BETTER_AUTH_SECRET` has at least 32 characters, `EMAIL_DRIVER=resend` wi
 `RESEND_API_KEY` and `EMAIL_FROM` set, and `SEED_ADMIN_PASSWORD` is absent. The development
 email drivers (`log`, `file`, `memory`) refuse to send in production. If Resend rejects a
 message, sign-up fails with a generic error, no session is created and the link is not leaked (tested).
+`PAYMENTS_PROVIDER` must be `none` in production until a real provider is added (Stage 8);
+the sandbox and unknown provider names are refused.
 
-## What works today (Stages 1–6)
+## What works today (Stages 1–7)
 
 - **Homepage**: interactive 3D reading room (React Three Fiber) with featured books you can click,
   plus featured books, new releases, collections, popular books and search.
@@ -86,8 +106,9 @@ message, sign-up fails with a generic error, no session is created and the link 
   photosensitivity limits on lightning (dim, exterior-only, at least 8 s apart; unit-tested).
 
 - **Book detail pages** (`/books/[slug]`): cover, metadata, synopsis, author, exactly how much of
-  the book the free preview covers, buying and membership options (checkout is marked as not
-  open yet: payments are pending), progress saved in this browser, related books, JSON-LD.
+  the book the free preview covers, buying and membership options, download options for
+  readers who may download, progress saved in this browser, related books, JSON-LD. Books
+  priced at 0 are free: anyone can read all of them online.
 - **Reader** (`/read/[slug]?format=epub|pdf`): EPUB with Readium (paginated or scrolling,
   typeface, size, line spacing, paper/sepia/night themes, contents with locked chapters, search,
   bookmarks, remembered position, keyboard) and PDF with PDF.js (page navigation, outline, zoom,
@@ -114,11 +135,24 @@ message, sign-up fails with a generic error, no session is created and the link 
   book-access grants and manual memberships (no payments); membership plans; activity log.
   Admins can open drafts in the reader to check them.
 
+- **Purchases and memberships** (Stage 7, test sandbox only): buy a book or join the
+  membership plan through a replaceable payment layer. Unlocks happen only after a signed,
+  verified payment event (replays, forgeries, expired signatures and amount mismatches are
+  rejected, and the database itself refuses paid state from anywhere else). Membership renewal,
+  failed payment with a grace period, cancel at period end, and expiry. Checkout status page,
+  purchase and download history (`/account/purchases`), "Your books", "Downloads" and
+  "Included in your membership" in My library.
+- **Downloads**: EPUB/PDF downloads for readers who own the book (or whose plan allows
+  downloads, or the book is free), following each book's download settings, authorised per
+  request with the session, rate limited, never cached, and recorded.
+- **Admin commerce**: orders and memberships (lists, details, payment events), sandbox
+  refunds (logged, and they revoke access), and sales totals with test activity shown apart
+  from real income. Admins cannot mark anything as paid.
+
 ## Not built yet
 
-Purchases and memberships (7),
-real payment provider (8), deployment hardening and S3 storage (9). The access-control and
-preview rules these depend on are already implemented and tested in `src/domain/`.
+Real payment provider (8; the sandbox stands in until the owner chooses one), deployment
+hardening and S3 storage (9).
 
 ## Sample content
 

@@ -123,10 +123,12 @@ export async function listBooks(query: BookQuery = {}): Promise<BookCard[]> {
 }
 
 /** Published books by id, as cards, in the order given. */
-export async function booksByIds(ids: string[]): Promise<BookCard[]> {
+/** Cards for these ids, in order. `includeArchived` is for books a reader owns: they keep them. */
+export async function booksByIds(ids: string[], opts: { includeArchived?: boolean } = {}): Promise<BookCard[]> {
   const unique = [...new Set(ids)];
   if (unique.length === 0) return [];
-  const rows = await db.select().from(books).where(and(published, inArray(books.id, unique)));
+  const visible = opts.includeArchived ? inArray(books.status, ["published", "archived"]) : published;
+  const rows = await db.select().from(books).where(and(visible, inArray(books.id, unique)));
   const cards = await hydrate(rows);
   const byId = new Map(cards.map((c) => [c.id, c]));
   return unique.map((id) => byId.get(id)).filter((c): c is BookCard => Boolean(c));

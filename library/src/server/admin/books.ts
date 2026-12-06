@@ -159,6 +159,11 @@ export const bookMetadataSchema = z.object({
   subscriptionEligible: z.boolean(),
   purchasable: z.boolean(),
   featured: z.boolean(),
+}).superRefine((v, ctx) => {
+  // Price 0 means free for everyone, which contradicts “not sold individually”.
+  if (v.price === 0 && !v.purchasable) {
+    ctx.addIssue({ code: "custom", path: ["price"], message: "A price of 0 makes the book free for everyone. Set a price, or tick “Sold individually” to give it away." });
+  }
 });
 export type BookMetadataInput = z.input<typeof bookMetadataSchema>;
 

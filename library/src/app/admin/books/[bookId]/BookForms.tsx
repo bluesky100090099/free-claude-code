@@ -37,7 +37,7 @@ export function MetadataForm({ bookId, b, slugLocked }: { bookId: string; b: Met
       <Field name="description" label="Short description" defaultValue={b.description} multiline rows={2} maxLength={500} hint="Shown on book cards and in search results. Required to publish." />
       <Field name="synopsis" label="Synopsis" defaultValue={b.synopsis} multiline rows={6} maxLength={20000} hint="Shown on the book’s page. Separate paragraphs with a blank line." />
       <div className="grid gap-4 sm:grid-cols-4">
-        <Field name="price" label="Price" defaultValue={(b.priceCents / 100).toFixed(2)} inputMode="decimal" hint="0 makes the book free. No payments are taken yet." />
+        <Field name="price" label="Price" defaultValue={(b.priceCents / 100).toFixed(2)} inputMode="decimal" hint="0 makes the book free: anyone can read it in full online." />
         <Field name="currency" label="Currency" defaultValue={b.currency} maxLength={3} />
         <Field name="publishedOn" label="Publication date" type="date" defaultValue={b.publishedOn} />
         <Field name="pageCount" label="Print length (pages)" inputMode="numeric" defaultValue={b.pageCount} />
@@ -52,7 +52,7 @@ export function MetadataForm({ bookId, b, slugLocked }: { bookId: string; b: Met
         <Check name="purchasable" label="Sold individually" defaultChecked={b.purchasable} />
         <Check name="subscriptionEligible" label="Included in memberships" defaultChecked={b.subscriptionEligible} />
         <Check name="featured" label="Featured in the library" defaultChecked={b.featured} />
-        <Check name="allowEpubDownload" label="Owners may download the EPUB" defaultChecked={b.allowEpubDownload} hint="Downloads arrive in a later stage; this only records your choice." />
+        <Check name="allowEpubDownload" label="Owners may download the EPUB" defaultChecked={b.allowEpubDownload} hint="Readers who own the book, readers of a free book, and members whose plan allows downloads can download it." />
         <Check name="allowPdfDownload" label="Owners may download the PDF" defaultChecked={b.allowPdfDownload} />
       </fieldset>
     </ActionForm>

@@ -14,3 +14,15 @@ export async function insertUser(db: NodePgDatabase<typeof s>, email: string, ro
     return u.id;
   });
 }
+
+/**
+ * Run fixture writes that represent verified payments (paid orders, purchase entitlements,
+ * provider-billed memberships). The payment guard triggers only allow these inside a
+ * transaction that sets `app.payment_event`, as the payment-event processor does.
+ */
+export async function asPaymentEvent<T>(db: NodePgDatabase<typeof s>, fn: (tx: Parameters<Parameters<NodePgDatabase<typeof s>["transaction"]>[0]>[0]) => Promise<T>): Promise<T> {
+  return db.transaction(async (tx) => {
+    await tx.execute(sql`select set_config('app.payment_event', 'processing', true)`);
+    return fn(tx);
+  });
+}

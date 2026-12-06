@@ -1,9 +1,10 @@
 /**
  * Stand-in for `next/headers` in Vitest. Route handlers under test receive their Request
- * explicitly, so these are only reached by code paths that the tests don't exercise.
+ * explicitly; server actions read these headers, which a test can set via `testHeaders`.
  */
+export const testHeaders = new Headers();
 export async function headers(): Promise<Headers> {
-  return new Headers();
+  return testHeaders;
 }
 export async function cookies() {
   const jar = new Map<string, string>();

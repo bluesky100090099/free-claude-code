@@ -21,6 +21,8 @@ export type ReaderBook = {
   price: string;
   subscriptionEligible: boolean;
   plan: string | null;
+  /** closed: no checkout yet; test: local sandbox; live: a real provider (Stage 8). */
+  checkout: "closed" | "test" | "live";
 };
 
 type Panel = "contents" | "search" | "bookmarks" | "display" | null;
@@ -651,12 +653,16 @@ function BoundaryPanel({ book, info, format, onDismiss }: { book: ReaderBook; in
             ) : null}
           </ul>
           <p className="mt-2 text-xs text-paper/75" role="status">
-            Checkout isn’t open yet: payments are still being set up.
+            {book.checkout === "closed"
+              ? "Checkout isn’t open yet: payments are still being set up."
+              : book.checkout === "test"
+                ? "Buy or join from the book page (test checkout: no real payment)."
+                : "Buy or join from the book page."}
           </p>
         </div>
         <div className="flex shrink-0 flex-wrap gap-2">
           <Link href={`/books/${book.slug}`} className="btn btn-primary">
-            Book details
+            {book.checkout === "closed" ? "Book details" : "Unlock the full book"}
           </Link>
           <button type="button" className="btn btn-ghost-light" onClick={onDismiss}>
             Keep browsing the preview

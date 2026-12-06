@@ -1,7 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { eq } from "drizzle-orm";
 import { BookCover } from "@/components/BookCover";
 import { BookGrid } from "@/components/BookCard";
 import { appUrl, site } from "@/config/site";
@@ -13,8 +12,11 @@ import { getCurrentUser } from "@/server/auth/viewer";
 import { getBookBySlug, relatedBooks } from "@/server/catalog/books";
 import { loadReadingContext } from "@/server/content/access";
 import { readerInfo, type ReaderInfo } from "@/server/content/reader-info";
-import { db } from "@/server/db/client";
-import { subscriptionPlans } from "@/server/db/schema";
+import { canDownload } from "@/domain/entitlements";
+import { plansCoveringBook } from "@/server/payments/plans";
+import { checkoutMode } from "@/server/payments/request";
+import { ActionButton } from "@/app/(site)/checkout/ActionButton";
+import { buyBookAction, joinPlanAction } from "@/app/(site)/checkout/actions";
 
 const LANGUAGES: Record<string, string> = { en: "English", fr: "French", ar: "Arabic", es: "Spanish", de: "German" };
 
@@ -38,12 +40,18 @@ export default async function BookPage(props: PageProps<"/books/[slug]">) {
   const { row, detail } = found;
 
   const viewer = await getCurrentUser();
-  const [rc, related, plans, saved] = await Promise.all([
+  const [rc, related, plans, saved, mode] = await Promise.all([
     loadReadingContext(row.id, viewer?.id ?? null),
     relatedBooks(row.id, 4),
-    db.select().from(subscriptionPlans).where(eq(subscriptionPlans.active, true)),
+    plansCoveringBook(row),
     viewer ? isSaved(viewer.id, row.id) : false,
+    checkoutMode(),
   ]);
+  const now = new Date();
+  const downloadable = (["epub", "pdf"] as const)
+    .filter((f) => Boolean(f === "epub" ? rc?.epub : rc?.pdf))
+    .map((format) => ({ format, decision: rc ? canDownload(rc.book, rc.viewer, format, now) : null }))
+    .filter((d) => d.decision && (d.decision.allowed || d.decision.why === "not_signed_in"));
   const info = rc ? readerInfo(rc) : null;
   const plan = plans[0] ?? null;
   const authors = authorLine(detail.authors);
@@ -165,7 +173,8 @@ export default async function BookPage(props: PageProps<"/books/[slug]">) {
                   to save this book and sync your reading across devices.
                 </p>
               )}
-              <BuyingOptions detail={detail} plan={plan} info={info} />
+              <DownloadOptions bookId={detail.id} slug={detail.slug} items={downloadable} free={detail.priceCents === 0} />
+              <BuyingOptions detail={detail} plan={plan} info={info} mode={mode} signedIn={Boolean(viewer)} />
             </div>
           </aside>
         </div>
@@ -181,6 +190,37 @@ export default async function BookPage(props: PageProps<"/books/[slug]">) {
         ) : null}
       </div>
     </>
+  );
+}
+
+function DownloadOptions({ bookId, slug, items, free }: { bookId: string; slug: string; items: { format: "epub" | "pdf"; decision: ReturnType<typeof canDownload> | null }[]; free: boolean }) {
+  if (items.length === 0) return null;
+  const allowed = items.filter((i) => i.decision?.allowed);
+  return (
+    <section className="card mt-6 p-5" aria-labelledby="dl-title" data-testid="download-options">
+      <h2 id="dl-title" className="text-xl">
+        Download
+      </h2>
+      {allowed.length ? (
+        <>
+          <div className="mt-3 flex flex-wrap gap-2">
+            {allowed.map((i) => (
+              <a key={i.format} href={`/api/read/${bookId}/download?format=${i.format}`} className="btn btn-secondary" download>
+                Download {i.format.toUpperCase()}
+              </a>
+            ))}
+          </div>
+          <p className="mt-2 text-xs text-muted">For your personal use. Downloads are recorded in your account.</p>
+        </>
+      ) : (
+        <p className="mt-2 text-sm text-muted">
+          <Link href={`/sign-in?next=${encodeURIComponent(`/books/${slug}`)}`} className="font-medium text-ink underline-offset-2 hover:underline">
+            Sign in
+          </Link>{" "}
+          to download {free ? "this free book" : "this book"} ({items.map((i) => i.format.toUpperCase()).join(" or ")}).
+        </p>
+      )}
+    </section>
   );
 }
 
@@ -219,7 +259,7 @@ function ReadingOptions({ slug, info, allowOnline }: { slug: string; info: Reade
         {full ? "Read the book" : "Free preview"}
       </h2>
       {full ? (
-        <p className="mt-2 text-sm text-muted">You have the full book.</p>
+        <p className="mt-2 text-sm text-muted">{info?.access.reason === "free" ? "This book is free: read all of it, no account needed." : "You have the full book."}</p>
       ) : (
         <>
           {!allowOnline ? <p className="mt-2 text-sm text-muted">This title is available to read online as a preview only.</p> : null}
@@ -258,12 +298,20 @@ function BuyingOptions({
   detail,
   plan,
   info,
+  mode,
+  signedIn,
 }: {
-  detail: { purchasable: boolean; priceCents: number; currency: string; subscriptionEligible: boolean };
-  plan: { name: string; priceCents: number; currency: string; interval: string } | null;
+  detail: { id: string; slug: string; purchasable: boolean; priceCents: number; currency: string; subscriptionEligible: boolean };
+  plan: { id: string; name: string; priceCents: number; currency: string; interval: string } | null;
   info: ReaderInfo | null;
+  mode: "closed" | "test" | "live";
+  signedIn: boolean;
 }) {
   if (info?.access.level === "full") return null;
+  const open = mode !== "closed";
+  const back = `/books/${detail.slug}`;
+  const buyLabel = signedIn ? "Buy the ebook" : "Sign in to buy";
+  const joinLabel = signedIn ? "Become a member" : "Sign in to join";
   return (
     <section className="card mt-6 p-5" aria-labelledby="buy-title">
       <h2 id="buy-title" className="text-xl">
@@ -277,6 +325,11 @@ function BuyingOptions({
               <span className="font-display text-2xl">{formatPrice(detail.priceCents, detail.currency)}</span>
             </p>
             <p className="mt-1 text-muted">Yours to keep, with or without a membership.</p>
+            {open ? (
+              <div className="mt-2">
+                <ActionButton action={buyBookAction} fields={{ bookId: detail.id, back }} label={buyLabel} testId="buy-form" />
+              </div>
+            ) : null}
           </li>
         ) : null}
         {detail.subscriptionEligible && plan ? (
@@ -288,14 +341,25 @@ function BuyingOptions({
               </span>
             </p>
             <p className="mt-1 text-muted">Read this and every included book online while your membership is active.</p>
+            {open ? (
+              <div className="mt-2">
+                <ActionButton action={joinPlanAction} fields={{ planId: plan.id, back }} label={joinLabel} className="btn btn-secondary" testId="join-form" />
+              </div>
+            ) : null}
           </li>
         ) : (
           <li className="text-muted">Not included in the membership.</li>
         )}
       </ul>
-      <p role="status" className="mt-4 rounded-xl bg-parchment px-3 py-2 text-sm">
-        Checkout isn’t open yet: payments for {site.name} are still being set up. The free preview is available now.
-      </p>
+      {mode === "closed" ? (
+        <p role="status" className="mt-4 rounded-xl bg-parchment px-3 py-2 text-sm">
+          Checkout isn’t open yet: payments for {site.name} are still being set up. The free preview is available now.
+        </p>
+      ) : mode === "test" ? (
+        <p className="mt-4 rounded-xl bg-parchment px-3 py-2 text-sm" data-testid="test-checkout-note">
+          Test mode: checkout uses the local sandbox. No real payment is taken.
+        </p>
+      ) : null}
     </section>
   );
 }

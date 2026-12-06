@@ -36,6 +36,20 @@
       "when": 1796509858578,
       "tag": "0004_role_guard",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1796525060357,
+      "tag": "0005_commerce",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1796525061019,
+      "tag": "0006_payment_guard",
+      "breakpoints": true
     }
   ]
 }

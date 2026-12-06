@@ -8,6 +8,7 @@ import { createHash } from "node:crypto";
 import { eq, sql } from "drizzle-orm";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildSampleEpub } from "../../scripts/fixtures/sample-epub";
+import { asPaymentEvent } from "./users";
 
 // Outside a Next.js request there is no cache to revalidate (used by the admin upload route).
 vi.mock("next/cache", () => ({ revalidatePath: () => {}, revalidateTag: () => {} }));
@@ -356,7 +357,7 @@ describe.skipIf(!enabled)("authentication (Better Auth)", async () => {
       expect((await info(cookie)).access.level).toBe("preview");
 
       const u = await userByEmail("buyer@test.invalid");
-      await db.insert(s.entitlements).values({ userId: u.id, bookId, source: "purchase" });
+      await asPaymentEvent(db, (tx) => tx.insert(s.entitlements).values({ userId: u.id, bookId, source: "purchase" }));
       expect((await info(cookie)).access.level).toBe("full");
 
       // Another signed-in reader is still limited to the preview.
@@ -367,7 +368,7 @@ describe.skipIf(!enabled)("authentication (Better Auth)", async () => {
     it("a forged cookie for a purchaser's session is ignored", async () => {
       const cookie = await registerVerified("victim@test.invalid");
       const u = await userByEmail("victim@test.invalid");
-      await db.insert(s.entitlements).values({ userId: u.id, bookId, source: "purchase" });
+      await asPaymentEvent(db, (tx) => tx.insert(s.entitlements).values({ userId: u.id, bookId, source: "purchase" }));
       const [value] = cookie.split("; ").filter((c) => c.startsWith("ll.session_token="));
       const tampered = value.slice(0, -3) + (value.endsWith("abc") ? "xyz" : "abc");
       const res = await infoRoute.GET(withCookie(tampered), { params: Promise.resolve({ bookId }) } as never);

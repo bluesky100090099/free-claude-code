@@ -1,5 +1,7 @@
 import Link from "next/link";
 import { requireAdminPage } from "@/server/admin/guard";
+import { formatPrice } from "@/lib/format";
+import { salesTotals } from "@/server/admin/commerce";
 import { libraryStats } from "@/server/admin/members";
 import { bytes, dateTime } from "./format";
 
@@ -24,13 +26,31 @@ function Stat({ label, value, href, note }: { label: string; value: number | str
 
 export default async function AdminOverview() {
   await requireAdminPage("/admin");
-  const s = await libraryStats();
+  const [s, sales] = await Promise.all([libraryStats(), salesTotals()]);
+  const money = (rows: { currency: string; cents: number }[]) => (rows.length ? rows.map((r) => formatPrice(r.cents, r.currency).replace("Free", "0")).join(" · ") : "0");
+  const realActivity = sales.real.bookSales.length + sales.real.membershipPayments.length > 0;
+  const testActivity = sales.test.bookSales.length + sales.test.membershipPayments.length > 0;
   return (
     <div className="grid gap-8">
       <div>
         <h1 className="font-display text-4xl">Overview</h1>
-        <p className="mt-1 text-ink-soft">The library at a glance. Payments aren’t enabled yet, so there are no sales figures.</p>
+        <p className="mt-1 text-ink-soft">The library at a glance.</p>
       </div>
+      <section aria-labelledby="sales-h">
+        <h2 id="sales-h" className="mb-3 text-lg font-semibold">Sales</h2>
+        <div className="grid grid-cols-2 gap-3 md:grid-cols-4" data-testid="sales-stats">
+          <Stat label="Book sales" value={money(sales.real.bookSales)} href="/admin/orders?status=paid" note={`last 30 days: ${money(sales.real.bookSalesLast30Days)}`} />
+          <Stat label="Refunded" value={money(sales.real.refunds)} href="/admin/orders?status=refunded" />
+          <Stat label="Membership payments" value={money(sales.real.membershipPayments)} />
+          <Stat label="Paying members" value={sales.real.liveBilledMembers} href="/admin/memberships?status=active" note={`${sales.manualMembers} complimentary`} />
+        </div>
+        {!realActivity ? <p className="mt-2 text-sm text-muted">No real payments yet: a live payment provider isn’t connected (Stage 8).</p> : null}
+        {testActivity ? (
+          <p className="mt-2 rounded-xl bg-parchment px-3 py-2 text-sm" data-testid="test-sales">
+            Test (sandbox) activity, not income: book sales {money(sales.test.bookSales)}, refunds {money(sales.test.refunds)}, membership payments {money(sales.test.membershipPayments)}, {sales.test.liveBilledMembers} test member{sales.test.liveBilledMembers === 1 ? "" : "s"}.
+          </p>
+        ) : null}
+      </section>
       <section aria-labelledby="books-h">
         <h2 id="books-h" className="mb-3 text-lg font-semibold">Books</h2>
         <div className="grid grid-cols-2 gap-3 md:grid-cols-4" data-testid="book-stats">

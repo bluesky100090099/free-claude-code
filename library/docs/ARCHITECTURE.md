@@ -369,7 +369,7 @@ entry and a logged change always happened). Shown at `/admin/audit` and on each 
 - A production instance that fails its configuration check stays up and returns 500 for every
   request (Next.js behaviour when instrumentation throws), rather than exiting.
 
-## 11. Stage 7: purchases, memberships and downloads (design, written before implementation)
+## 11. Stage 7: purchases, memberships and downloads (design written before implementation; as built below)
 
 Approved scope: single-book purchases, memberships, downloads, admin orders/memberships,
 sandbox refunds and sales totals. **No real payment provider, no live payments, no real
@@ -477,3 +477,49 @@ machine.
   private original with `Content-Disposition: attachment`, `Cache-Control: private, no-store`,
   and records a `downloads` row. There is no stored or shareable link: the authorisation is
   the session cookie plus the check on that request, which is stricter than a time-limited link.
+
+### Stage 7 as built
+
+- **Code:** `server/payments/` (`provider.ts` interface, `sandbox.ts`, `signing.ts`,
+  `events.ts`, `process.ts` the only code that grants paid state, `webhook.ts`,
+  `checkout.ts`, `config.ts`, `registry.ts`), the webhook route
+  `app/api/payments/webhook/[provider]`, the download route
+  `app/api/read/[bookId]/download`, reader pages under `app/(site)/checkout/` and
+  `app/(site)/account/purchases`, and admin pages `admin/orders`, `admin/memberships/[id]`,
+  with `server/admin/commerce.ts`.
+- **Database:** migration `0005_commerce` (order expiry and refund time, membership price,
+  payment-event outcome and links) and `0006_payment_guard` (triggers). Outside a transaction
+  that sets `app.payment_event`, the database refuses: creating an order that isn't pending,
+  marking one paid or refunded, changing a paid or refunded order, creating, re-activating or
+  re-pointing a purchase entitlement, and activating, renewing or re-pricing a non-manual
+  membership. Only `applyPaymentEvent` sets that flag. Manual (admin-given) memberships and
+  grants are unaffected.
+- **Admin:** no action marks anything paid (tested: there is no such action, and direct
+  writes are refused by the database). The refund action needs the word “refund”, is refused
+  for orders that aren't paid and, for sandbox orders, anywhere but the local server. It
+  records `order.refunded` or `order.refund_failed` in the activity log, with the number of
+  downloads made before the refund. The overview's sales figures come from orders and processed
+  payment events; sandbox figures are shown separately and labelled “not income”.
+- **Tests:** `tests/integration/payments.test.ts` (17) and `admin-commerce.test.ts` (5),
+  domain tests for free books, and `e2e/commerce.spec.ts` (buy, failed payment, download,
+  history, admin refund, membership join/renew/cancel/end, forged webhook and unknown
+  provider refused). Checkout expiry (30 minutes) is covered by the integration tests only.
+
+### Stage 7 limitations
+
+- **Sandbox only.** No real payment can happen. Stage 8 adds a provider by implementing
+  `PaymentProvider` and its webhook verification; nothing else should need to change.
+- **Sandbox events are delivered in-process.** A real provider retries webhooks on its own
+  schedule; the processor is idempotent (unique event ids), so retries are safe, but
+  out-of-order delivery has only been tested for the cases in the integration tests.
+- **Downloaded copies can't be taken back.** A refund or a membership ending revokes online
+  access and future downloads, not files already saved. **Owner action:** write the refund
+  policy, and say this in it, before real payments start.
+- **No taxes, invoices, receipts by email, coupons, multi-book orders or currency conversion.**
+  Prices are charged in each book's own currency.
+- **Pending checkouts expire lazily** (when a reader next starts a checkout), not on a timer.
+- **Sales figures** are simple sums per currency; refunds are listed separately and not
+  netted out of book sales.
+- **Archive/unpublish warning:** the admin status form does not yet say how many members
+  would lose access to a book. Readers who bought a book keep reading and downloading it
+  after it is archived; nobody new can buy it.

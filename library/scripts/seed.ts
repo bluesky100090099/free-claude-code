@@ -165,7 +165,8 @@ const BOOKS: SeedBook[] = [
     genres: ["mystery"],
     publishedOn: "2026-11-28",
     pageCount: 318,
-    priceCents: 0,
+    // Membership-only: not sold individually. (A price of 0 would make it free for everyone.)
+    priceCents: 1099,
     coverColor: "#22313f",
     coverAccent: "#e9eef5",
     popularity: 150,

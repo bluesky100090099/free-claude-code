@@ -18,6 +18,7 @@ const book = (over: Partial<BookAccessFacts> = {}): BookAccessFacts => ({
   allowEpubDownload: true,
   allowPdfDownload: false,
   subscriptionEligible: true,
+  priceCents: 999,
   ...over,
 });
 
@@ -134,5 +135,30 @@ describe("canDownload", () => {
       allowed: true,
       via: "subscription",
     });
+  });
+});
+
+describe("free books (price 0)", () => {
+  const free = book({ priceCents: 0, allowEpubDownload: true, allowPdfDownload: false });
+  it("are readable in full by anyone, including visitors without an account", () => {
+    expect(resolveAccess(free, viewer({ userId: null }), now)).toEqual({ level: "full", reason: "free" });
+    expect(resolveAccess(free, viewer(), now)).toEqual({ level: "full", reason: "free" });
+  });
+  it("are not readable when drafted or archived (unless owned)", () => {
+    expect(resolveAccess({ ...free, status: "draft" }, viewer(), now).level).toBe("none");
+    expect(resolveAccess({ ...free, status: "archived" }, viewer(), now).level).toBe("none");
+  });
+  it("offer only a preview online when online reading is switched off", () => {
+    expect(resolveAccess({ ...free, allowOnlineReading: false }, viewer(), now).level).toBe("preview");
+  });
+  it("need sign-in to download and respect the book's download settings", () => {
+    expect(canDownload(free, viewer({ userId: null }), "epub", now)).toEqual({ allowed: false, why: "not_signed_in" });
+    expect(canDownload(free, viewer(), "epub", now)).toEqual({ allowed: true, via: "free" });
+    expect(canDownload(free, viewer(), "pdf", now)).toEqual({ allowed: false, why: "format_not_offered" });
+    expect(canDownload({ ...free, status: "archived" }, viewer(), "epub", now).allowed).toBe(false);
+  });
+  it("a paid book is not treated as free", () => {
+    expect(resolveAccess(book(), viewer(), now).level).toBe("preview");
+    expect(canDownload(book(), viewer(), "epub", now).allowed).toBe(false);
   });
 });

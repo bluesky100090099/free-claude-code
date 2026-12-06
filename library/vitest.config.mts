@@ -1,4 +1,5 @@
 import { config as loadEnv } from "dotenv";
+import { randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vitest/config";
 
@@ -31,6 +32,9 @@ export default defineConfig({
       APP_URL: "http://localhost:3000",
       BETTER_AUTH_URL: "http://localhost:3000",
       BETTER_AUTH_SECRET: "test-only-secret-not-used-anywhere-else-0123456789",
+      // Local test payments. A fresh signing secret for every run; never a real credential.
+      PAYMENTS_PROVIDER: "sandbox",
+      SANDBOX_WEBHOOK_SECRET: randomBytes(32).toString("hex"),
     },
     fileParallelism: false,
   },

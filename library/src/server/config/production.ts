@@ -1,4 +1,5 @@
 import { isLocalDeployment } from "@/lib/local-url";
+import { paymentConfigProblems } from "@/server/payments/config";
 
 type Env = Record<string, string | undefined>;
 
@@ -21,6 +22,7 @@ export function productionConfigProblems(env: Env = process.env): string[] {
   if (!env.RESEND_API_KEY) problems.push("RESEND_API_KEY must be set.");
   if (!env.EMAIL_FROM) problems.push("EMAIL_FROM must be set (an address on your verified Resend domain).");
   if (env.SEED_ADMIN_PASSWORD) problems.push("SEED_ADMIN_PASSWORD must not be set in production; provision administrators with `npm run admin -- grant`.");
+  problems.push(...paymentConfigProblems(env));
   for (const k of Object.keys(env)) {
     if (k.startsWith("NEXT_PUBLIC_") && /SECRET|KEY|PASSWORD|TOKEN/i.test(k)) problems.push(`${k} looks like a secret but would be sent to browsers (NEXT_PUBLIC_ prefix).`);
   }

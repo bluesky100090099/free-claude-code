@@ -1,6 +1,5 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
-import { eq } from "drizzle-orm";
 import { ReaderShell } from "@/features/reader/ReaderShell";
 import { authorLine, formatPrice } from "@/lib/format";
 import type { AccountReading } from "@/features/reader/account-sync";
@@ -8,9 +7,9 @@ import { getCurrentUser } from "@/server/auth/viewer";
 import { getBookBySlug } from "@/server/catalog/books";
 import { loadReadingContext } from "@/server/content/access";
 import { readerInfo } from "@/server/content/reader-info";
-import { db } from "@/server/db/client";
-import { subscriptionPlans } from "@/server/db/schema";
 import { getProgress, listBookmarks } from "@/server/reading/personal";
+import { plansCoveringBook } from "@/server/payments/plans";
+import { checkoutMode } from "@/server/payments/request";
 
 export async function generateMetadata(props: PageProps<"/read/[slug]">): Promise<Metadata> {
   const { slug } = await props.params;
@@ -34,7 +33,7 @@ export default async function ReadPage(props: PageProps<"/read/[slug]">) {
   const format = requested && info[requested] ? requested : info.epub ? "epub" : info.pdf ? "pdf" : null;
   if (!format) notFound();
 
-  const [plan] = await db.select({ name: subscriptionPlans.name, priceCents: subscriptionPlans.priceCents, currency: subscriptionPlans.currency, interval: subscriptionPlans.interval }).from(subscriptionPlans).where(eq(subscriptionPlans.active, true)).limit(1);
+  const [[plan], mode] = await Promise.all([plansCoveringBook(found.row), checkoutMode()]);
   const d = found.detail;
   // Signed-in readers get their saved position and bookmarks (for this format) from the account.
   let account: AccountReading | null = null;
@@ -57,6 +56,7 @@ export default async function ReadPage(props: PageProps<"/read/[slug]">) {
         price: formatPrice(d.priceCents, d.currency),
         subscriptionEligible: d.subscriptionEligible,
         plan: plan ? `${plan.name} (${formatPrice(plan.priceCents, plan.currency)} / ${plan.interval})` : null,
+        checkout: mode,
       }}
     />
   );

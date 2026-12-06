@@ -30,6 +30,14 @@ export default async function globalSetup() {
        union all select cover_key from books where title like $1 and cover_key is not null`,
       [`${E2E_BOOK_PREFIX}%`],
     );
+    // Orders and memberships are kept when a user is deleted (accounting), so remove the
+    // e2e ones explicitly.
+    const e2eUsers = "select id from users where email like '%@e2e.invalid'";
+    await pool.query(`delete from payment_events where order_id in (select id from orders where user_id in (${e2eUsers}))
+      or subscription_id in (select id from subscriptions where user_id in (${e2eUsers}))`);
+    await pool.query(`delete from entitlements where user_id in (${e2eUsers})`);
+    await pool.query(`delete from orders where user_id in (${e2eUsers})`);
+    await pool.query(`delete from subscriptions where user_id in (${e2eUsers})`);
     await pool.query("delete from users where email like '%@e2e.invalid'");
     await pool.query("delete from books where title like $1", [`${E2E_BOOK_PREFIX}%`]);
     for (const { key } of keys) {

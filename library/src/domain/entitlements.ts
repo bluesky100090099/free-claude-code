@@ -10,7 +10,14 @@ export type BookAccessFacts = {
   allowEpubDownload: boolean;
   allowPdfDownload: boolean;
   subscriptionEligible: boolean;
+  /** Price 0 means the book is free: readable in full online by anyone (no purchase record). */
+  priceCents: number;
 };
+
+/** A free book: readable online by everyone; downloads still need an account. */
+export function isFreeBook(book: Pick<BookAccessFacts, "priceCents">): boolean {
+  return book.priceCents === 0;
+}
 
 export type SubscriptionFacts = {
   status: "incomplete" | "trialing" | "active" | "past_due" | "canceled" | "expired";
@@ -32,7 +39,7 @@ export type ViewerFacts = {
   subscriptions: readonly SubscriptionFacts[];
 };
 
-export type AccessReason = "admin" | "purchase" | "subscription" | "preview" | "unavailable";
+export type AccessReason = "admin" | "purchase" | "free" | "subscription" | "preview" | "unavailable";
 
 export type Access = {
   /** "full" = whole book; "preview" = only the free preview; "none" = nothing. */
@@ -94,6 +101,7 @@ export function resolveAccess(book: BookAccessFacts, viewer: ViewerFacts, now: D
   }
 
   if (viewer.userId && viewer.ownsBook) return { level: "full", reason: "purchase" };
+  if (isFreeBook(book)) return { level: "full", reason: "free" };
   if (viewer.userId && liveCoveringSubscriptions(viewer, book, now).length > 0) {
     return { level: "full", reason: "subscription" };
   }
@@ -101,7 +109,7 @@ export function resolveAccess(book: BookAccessFacts, viewer: ViewerFacts, now: D
 }
 
 export type DownloadDecision =
-  | { allowed: true; via: "admin" | "purchase" | "subscription" }
+  | { allowed: true; via: "admin" | "purchase" | "free" | "subscription" }
   | { allowed: false; why: "not_signed_in" | "format_not_offered" | "not_entitled" };
 
 export function canDownload(
@@ -119,6 +127,7 @@ export function canDownload(
 
   if (viewer.ownsBook) return { allowed: true, via: "purchase" };
   if (book.status === "archived") return { allowed: false, why: "not_entitled" };
+  if (isFreeBook(book)) return { allowed: true, via: "free" };
 
   const subs = liveCoveringSubscriptions(viewer, book, now);
   if (subs.some((s) => s.plan.allowsDownloads)) return { allowed: true, via: "subscription" };

@@ -254,3 +254,19 @@ export async function savePlanAction(_prev: AdminActionState, form: FormData): P
     revalidatePath("/", "layout");
   }, id ? "Plan saved." : "Plan created.");
 }
+
+// ─── Orders ──────────────────────────────────────────────────────────────────────────────
+
+/** Ask the payment provider to refund a paid order. Logged whether or not it succeeds. */
+export async function refundOrderAction(_prev: AdminActionState, form: FormData): Promise<AdminActionState> {
+  const orderId = str(form, "orderId");
+  const state = await run(async (admin, ctx) => {
+    if (str(form, "confirm").trim().toLowerCase() !== "refund") {
+      return { ok: false, message: "Type “refund” to confirm.", fields: { confirm: "Type “refund” to confirm." } };
+    }
+    const { refundOrder } = await import("@/server/admin/commerce");
+    await refundOrder(admin, orderId, { ...ctx, host: (await headers()).get("host") });
+  }, "Refunded. The reader no longer has this book.");
+  if (state?.ok) revalidatePath(`/admin/orders/${orderId}`);
+  return state;
+}

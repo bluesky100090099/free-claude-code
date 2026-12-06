@@ -8,7 +8,7 @@ import { PDFDocument } from "pdf-lib";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildSampleEpub } from "../../scripts/fixtures/sample-epub";
 import { buildSamplePdf } from "../../scripts/fixtures/sample-pdf";
-import { insertUser } from "./users";
+import { asPaymentEvent, insertUser } from "./users";
 
 const viewer = vi.hoisted(() => ({ userId: null as string | null }));
 vi.mock("@/server/auth/viewer", () => ({ getCurrentUserId: async () => viewer.userId }));
@@ -105,16 +105,16 @@ describe.skipIf(!enabled)("protected reading routes", async () => {
     ids.admin = await user("admin@test.invalid", "admin");
 
     const now = Date.now();
-    await db.insert(s.entitlements).values([
+    await asPaymentEvent(db, (tx) => tx.insert(s.entitlements).values([
       { userId: ids.purchaser, bookId: ids.book, source: "purchase" },
       { userId: ids.ownerExpiredSub, bookId: ids.book, source: "purchase" },
-    ]);
-    await db.insert(s.subscriptions).values([
+    ]));
+    await asPaymentEvent(db, (tx) => tx.insert(s.subscriptions).values([
       { userId: ids.subscriber, planId: plan.id, status: "active", provider: "sandbox", providerRef: "s1", currentPeriodEnd: new Date(now + 10 * DAY) },
       { userId: ids.expired, planId: plan.id, status: "expired", provider: "sandbox", providerRef: "s2", currentPeriodEnd: new Date(now - 2 * DAY) },
       { userId: ids.pastDueOld, planId: plan.id, status: "past_due", provider: "sandbox", providerRef: "s3", currentPeriodEnd: new Date(now - 10 * DAY) },
       { userId: ids.ownerExpiredSub, planId: plan.id, status: "canceled", provider: "sandbox", providerRef: "s4", currentPeriodEnd: new Date(now - 5 * DAY) },
-    ]);
+    ]));
   });
 
   beforeEach(async () => {
@@ -275,7 +275,7 @@ describe.skipIf(!enabled)("protected reading routes", async () => {
       await db.update(s.entitlements).set({ revokedAt: new Date() }).where(eq(s.entitlements.userId, ids.purchaser));
       asUser(ids.purchaser);
       expect((await getRes(ids.book, lastChapter())).status).toBe(403);
-      await db.update(s.entitlements).set({ revokedAt: null }).where(eq(s.entitlements.userId, ids.purchaser));
+      await asPaymentEvent(db, (tx) => tx.update(s.entitlements).set({ revokedAt: null }).where(eq(s.entitlements.userId, ids.purchaser)));
     });
 
     it("can save progress from the same origin, but not cross-site", async () => {

@@ -11,7 +11,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { makePng } from "../../scripts/fixtures/png";
 import { buildSampleEpub } from "../../scripts/fixtures/sample-epub";
 import { buildSamplePdf } from "../../scripts/fixtures/sample-pdf";
-import { insertUser } from "./users";
+import { asPaymentEvent, insertUser } from "./users";
 
 type V = { id: string; email: string; name: string; role: "reader" | "admin"; emailVerified: boolean; hemisphere: null; sessionId: string };
 const state = vi.hoisted(() => ({ viewer: null as V | null }));
@@ -71,7 +71,7 @@ describe.skipIf(!enabled)("admin dashboard", async () => {
   /** A draft with everything needed to publish. */
   async function readyDraft(title: string) {
     const id = await newDraft(title);
-    await db.update(s.books).set({ description: "A short description." }).where(eq(s.books.id, id));
+    await db.update(s.books).set({ description: "A short description.", priceCents: 499 }).where(eq(s.books.id, id));
     expect((await upload(id, "epub", epub, "book.epub")).status).toBe(201);
     return id;
   }
@@ -137,6 +137,7 @@ describe.skipIf(!enabled)("admin dashboard", async () => {
         ["addMembershipAction", form({ userId: people.reader.id, planId: crypto.randomUUID(), periodEnd: "2099-01-01" })],
         ["endMembershipAction", form({ subscriptionId: crypto.randomUUID() })],
         ["savePlanAction", form({ name: "Free for me", price: "0.01", currency: "USD", interval: "month", scope: "all_eligible" })],
+        ["refundOrderAction", form({ orderId: crypto.randomUUID(), confirm: "refund" })],
       ];
       const exported = Object.keys(actions).filter((k) => typeof (actions as Record<string, unknown>)[k] === "function");
       expect(exported.sort()).toEqual(calls.map(([n]) => n).sort());
@@ -566,7 +567,7 @@ describe.skipIf(!enabled)("admin dashboard", async () => {
       fetchSpy.mockRestore();
 
       // Memberships from a payment provider can't be edited by hand.
-      const [paid] = await db.insert(s.subscriptions).values({ userId: people.other.id, planId: plan.id, status: "active", provider: "stripe", providerRef: "sub_123" }).returning();
+      const [paid] = await asPaymentEvent(db, (tx) => tx.insert(s.subscriptions).values({ userId: people.other.id, planId: plan.id, status: "active", provider: "stripe", providerRef: "sub_123" }).returning());
       asAdmin();
       expect(await actions.endMembershipAction(null, form({ subscriptionId: paid.id }))).toMatchObject({ ok: false, message: expect.stringMatching(/Only manually added/) });
     });

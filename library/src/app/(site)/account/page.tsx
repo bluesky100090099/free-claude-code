@@ -23,7 +23,7 @@ export default async function AccountPage() {
       </div>
       <p className="mt-3 text-ink-soft">
         Signed in as <strong className="text-ink">{viewer.email}</strong>
-        {viewer.role === "admin" ? " · Administrator" : null}. <Link href="/library" className="underline-offset-2 hover:underline">Go to my library</Link>
+        {viewer.role === "admin" ? " · Administrator" : null}. <Link href="/library" className="underline-offset-2 hover:underline">Go to my library</Link> · <Link href="/account/purchases" className="underline-offset-2 hover:underline">Purchases and downloads</Link>
       </p>
 
       <section aria-labelledby="profile-h" className="card mt-8 p-6">

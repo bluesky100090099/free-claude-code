@@ -365,6 +365,9 @@ export const orders = pgTable(
     totalCents: integer("total_cents").notNull(),
     currency: text("currency").notNull(),
     paidAt: timestamp("paid_at", { withTimezone: true }),
+    /** A pending order is abandoned (canceled) after this time. */
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
+    refundedAt: timestamp("refunded_at", { withTimezone: true }),
     ...timestamps,
   },
   (t) => [
@@ -456,6 +459,9 @@ export const subscriptions = pgTable(
     currentPeriodStart: timestamp("current_period_start", { withTimezone: true }),
     currentPeriodEnd: timestamp("current_period_end", { withTimezone: true }),
     cancelAtPeriodEnd: boolean("cancel_at_period_end").notNull().default(false),
+    /** Price captured at checkout; payment events must match it. Null for manual memberships. */
+    priceCents: integer("price_cents"),
+    currency: text("currency"),
     ...timestamps,
   },
   (t) => [
@@ -473,6 +479,11 @@ export const paymentEvents = pgTable(
     providerEventId: text("provider_event_id").notNull(),
     type: text("type").notNull(),
     payload: jsonb("payload").notNull(),
+    /** processed = applied; rejected = failed a consistency check and changed nothing. */
+    outcome: text("outcome").notNull().default("processed"),
+    reason: text("reason"),
+    orderId: uuid("order_id").references(() => orders.id, { onDelete: "set null" }),
+    subscriptionId: uuid("subscription_id").references(() => subscriptions.id, { onDelete: "set null" }),
     processedAt: timestamp("processed_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [uniqueIndex("payment_events_provider_event_idx").on(t.provider, t.providerEventId)],
